@@ -1,0 +1,218 @@
+/*
+  @title   Sklavenmacht EBM v3
+  @by      sarefo
+  @version 0.3
+  @license CC BY-NC-SA
+  @url     https://sarefo.github.io/strudel
+  @details Front 242-inspired Belgian EBM: rolling 16th octave bass,
+           militant FM/saw synth sequence, clean power-fifth brass hits,
+           industrial metallic percussion, vocal "sk" hi-hats, and
+           restricted German wordplay
+  @stage   [ ] published [x] building [ ] test
+*/
+
+samples('github:sarefo/strudel')
+setcpm(128 / 4)
+
+// new random seed on every evaluation, so two plays never match
+const SEED = Math.floor(Math.random() * 100000)
+
+// sklavenmacht samples:
+// 0   "die blindheit ist vorbei" (1.80s)
+// 1-5 takes of "sklavenmacht"    (spoken audio ~0.95-1.00s, trailing silence trimmed)
+
+// ---- WORDS ---- //
+
+const take = (i) => s("sklavenmacht").n(i)
+
+// waveform-measured word slices per take (S = sklaven, M = macht, F = sklavenmacht)
+const SK = {
+  s1: take(1).begin(.01).end(.44), m1: take(1).begin(.39).end(.66), f1: take(1).begin(.01).end(.66),
+  s2: take(2).begin(.02).end(.50), m2: take(2).begin(.44).end(.75), f2: take(2).begin(.02).end(.75),
+  s3: take(3).begin(.01).end(.48), m3: take(3).begin(.42).end(.63), f3: take(3).begin(.01).end(.63),
+  s4: take(4).begin(.02).end(.60), m4: take(4).begin(.55).end(.90), f4: take(4).begin(.02).end(.90),
+  s5: take(5).begin(.01).end(.38), m5: take(5).begin(.34).end(.53), f5: take(5).begin(.01).end(.53),
+}
+
+// random take selection per phrase
+const W = {
+  S: "[s1|s2|s3|s4|s5]".inhabit(SK),
+  M: "[m1|m2|m3|m4|m5]".inhabit(SK),
+  F: "[f1|f2|f3|f4|f5]".inhabit(SK),
+}
+
+// 2-bar phrases (16 eighth notes = 3.75s at 128 BPM)
+// restricted to the 5 meaningful combinations:
+//   "sklaven" | "sklavenmacht" | "sklaven macht sklaven"
+//   "sklavenmacht macht sklaven" | "sklavenmacht macht sklavenmacht"
+let sentences = `[
+    S@4 ~@12
+  | ~@4 S@4 ~@8
+  | F@5 ~@11
+  | ~@4 F@5 ~@7
+  | S@3 M@2 S@4 ~@7
+  | ~@2 S@3 M@2 S@4 ~@5
+  | F@4 M@2 S@4 ~@6
+  | F@4 M@2 F@5 ~@5
+  | ~
+]`.slow(2).inhabit(W)
+
+let vox = sentences
+  .cut(1)
+  .sometimesBy(.18, x => x.speed(.84))     // darker, slower voice
+  .sometimesBy(.08, x => x.crush(5))
+  .pan(rand.range(.4, .6))
+  .shape(.35)
+  .hpf(180)
+  .room(.25).size(.45)
+  .delay(.28).delaytime(.352).delayfeedback(.35)
+  .gain(1.2)
+
+// "die blindheit ist vorbei": drops cleanly at the start of the breakdown (bar 16)
+let blindheit = s("sklavenmacht:0")
+  .struct("<~!16 x ~!15>")
+  .room(.9).size(.8)
+  .delay(.25).delaytime(.352).delayfeedback(.45)
+  .shape(.2)
+  .gain(1.3)
+
+// ---- VOCAL "SK" HI-HATS ---- //
+
+const SK_HAT = {
+  // closed hat: crisp "s" sibilance
+  c: "[c1|c2|c3]".inhabit({
+    c1: take(2).begin(.015).end(.055),
+    c2: take(4).begin(.022).end(.076),
+    c3: take(1).begin(.020).end(.070),
+  }),
+  // accent tick: sharp "k" plosive
+  k: "[k1|k2]".inhabit({
+    k1: take(2).begin(.090).end(.132),
+    k2: take(4).begin(.120).end(.168),
+  }),
+  // open hat: full "sk" or longer "s" hiss
+  o: "[o1|o2|o3]".inhabit({
+    o1: take(2).begin(.015).end(.132),
+    o2: take(4).begin(.022).end(.168),
+    o3: take(5).begin(.015).end(.060),
+  }),
+}
+
+let sk_hats = stack(
+  "c*16".inhabit(SK_HAT)
+    .degradeBy(.12)
+    .speed(rand.range(1.05, 1.35))
+    .decay(.05).sustain(0)
+    .hpf(2800)
+    .gain(perlin.range(1.5, 2.6)),
+  "[~ o ~ o, ~ ~ ~ [~ k?0.35]]".inhabit(SK_HAT)
+    .speed(1.1)
+    .decay(.15).sustain(0)
+    .hpf(2200)
+    .gain(1.45)
+)
+  .shape(.3)
+  .pan(sine.slow(4).range(.35, .65))
+  .room(.15)
+
+// ---- DRUMS & INDUSTRIAL PERCUSSION ---- //
+
+let kick = s("bd*4, [~ ~ ~ bd?0.25]*<0 0 0 1>")
+  .bank("RolandTR909")
+  .distort("1.6:.55")
+  .lpf(2400)
+  .gain(.95)
+
+// tight 80s gated EBM snare + clap on 2 & 4, ghost snare turnaround
+let snare = s("~ [sd,cp] ~ [sd,cp], ~ ~ ~ [~ sd?0.3]")
+  .bank("RolandTR909")
+  .shape(.25)
+  .room(.35).size(.35)
+  .gain(".7 .7 .7 .38")
+
+// Front 242-style mechanical rim/cowbell industrial clatter
+let metal = s("~ ~ rim ~ ~ [rim?0.3 cb?0.5] ~ [~ rim]")
+  .bank("RolandTR909")
+  .speed("<1 1 1.12 .94>")
+  .hpf(900).lpf(5500)
+  .shape(.3)
+  .room(.25).size(.3)
+  .pan(sine.slow(3).range(.25, .75))
+  .gain(.42)
+
+// optional 909 hat layer (unmute if you want extra metallic shimmer)
+let hats909 = s("hh*16, ~ oh ~ oh")
+  .bank("RolandTR909")
+  .degradeBy(.25)
+  .gain(perlin.range(.08, .2))
+  .hpf(7000)
+  .pan(sine.slow(4).range(.7, .3))
+
+// ---- FRONT 242-STYLE SYNTHS (D MINOR: i - i - bVI - v) ---- //
+
+// root movement per bar: D -> D -> Bb -> A (all punchy, no sub-30Hz mud)
+const roots = "<0 0 5 4>"
+
+// relentless 16th-note octave/fifth EBM bass sequence ("Headhunter" style)
+let bass = n("0 0 7 0 4 0 7 0 0 0 7 0 6 4 7 4"
+    .sometimesBy(.08, x => x.add(7))       // occasional upper-octave bite
+    .add(roots))
+  .scale("D1:minor")
+  .s("sawtooth")
+  .lpf(sine.slow(16).range(320, 1500)).lpq(7)
+  .lpenv(3.2).lpd(.09)
+  .decay(.11).sustain(0)
+  .shape(.32)
+  .gain("[1 .65 .9 .7]*4")
+
+// cold, robotic FM/saw synth sequence locking to the bassline
+let seq_lead = n("0 ~ 7 ~ 4 ~ 0 ~ 6 ~ 4 ~ 2 ~ 4 ~"
+    .add(roots))
+  .scale("D3:minor")
+  .s("sawtooth")
+  .fm(1.4).fmh(2)
+  .lpf(sine.slow(8).range(700, 2600)).lpq(5)
+  .lpenv(2.5).lpd(.08)
+  .decay(.11).sustain(0)
+  .delay(.28).delaytime(.352).delayfeedback(.35)
+  .room(.2).size(.35)
+  .pan(.58)
+  .gain(.32)
+
+// militant EBM power-fifth synth brass (clean octave + fifth, no flat-fifth clash)
+let brass = n("~ ~ ~ [0,4,7] ~ ~ [0,4,7] ~"
+    .add(roots))
+  .scale("D3:minor")
+  .s("supersaw")
+  .lpf(1600).lpq(2)
+  .lpenv(3).lpd(.14)
+  .attack(.005).decay(.18).sustain(0).release(.06)
+  .shape(.2)
+  .room(.3).size(.45)
+  .delay(.22).delaytime(.352).delayfeedback(.3)
+  .pan(.42)
+  .gain(.36)
+
+// dark power-fifth pad underneath (stays out of the way of bass & lead)
+let drone = n("<[0,4] [0,4] [5,9] [4,8]>")
+  .scale("D2:minor")
+  .s("supersaw")
+  .lpf(sine.slow(32).range(280, 750))
+  .attack(.35).release(1.2)
+  .room(.6).size(.75)
+  .gain(.22)
+
+// ---- FORM (32 bars, looping) ---- //
+// 0-3 intro | 4-15 drive | 16-19 breakdown | 20-31 full
+
+$: drone.seed(SEED)
+$: kick.mask("<0@4 1@12 0@4 1@12>").seed(SEED)
+$: snare.mask("<0@8 1@8 0@4 1@12>").seed(SEED)
+$: sk_hats.mask("<1@16 0@2 1@14>").seed(SEED)
+_$: hats909.mask("<1@16 0@2 1@14>").seed(SEED)
+$: metal.mask("<0@8 1@8 0@4 1@12>").seed(SEED)
+$: bass.mask("<0@4 1@12 0@2 1@14>").seed(SEED)
+$: seq_lead.mask("<0@8 1@8 0@4 1@12>").seed(SEED)
+$: brass.mask("<0@12 1@4 0@4 1@12>").seed(SEED)
+$: vox.mask("<0@2 1@14 0@2 1@14>").seed(SEED)
+$: blindheit.seed(SEED)

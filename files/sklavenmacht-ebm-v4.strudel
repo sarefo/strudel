@@ -1,0 +1,278 @@
+/*
+  @title   Sklavenmacht EBM v4
+  @by      sarefo
+  @version 0.4
+  @license CC BY-NC-SA
+  @url     https://sarefo.github.io/strudel
+  @details Front 242 EBM meets Trance club structure: seamless 64-bar infinite
+           loop (groove -> drive -> sequence -> peak -> atmospheric breakdown ->
+           8-bar filter & snare build -> climax -> DJ decompression -> groove),
+           coprime LFOs & 128-bar bass variations so long listens never stale
+  @stage   [ ] published [x] building [ ] test
+*/
+
+samples('github:sarefo/strudel')
+setcpm(128 / 4)
+
+// new random seed on every evaluation, so two plays never match
+const SEED = Math.floor(Math.random() * 100000)
+
+// sklavenmacht samples:
+// 0   "die blindheit ist vorbei" (1.80s)
+// 1-5 takes of "sklavenmacht"    (spoken audio ~0.95-1.00s, trailing silence trimmed)
+
+// ---- WORDS ---- //
+
+const take = (i) => s("sklavenmacht").n(i)
+
+// waveform-measured word slices per take (S = sklaven, M = macht, F = sklavenmacht)
+const SK = {
+  s1: take(1).begin(.01).end(.44), m1: take(1).begin(.39).end(.66), f1: take(1).begin(.01).end(.66),
+  s2: take(2).begin(.02).end(.50), m2: take(2).begin(.44).end(.75), f2: take(2).begin(.02).end(.75),
+  s3: take(3).begin(.01).end(.48), m3: take(3).begin(.42).end(.63), f3: take(3).begin(.01).end(.63),
+  s4: take(4).begin(.02).end(.60), m4: take(4).begin(.55).end(.90), f4: take(4).begin(.02).end(.90),
+  s5: take(5).begin(.01).end(.38), m5: take(5).begin(.34).end(.53), f5: take(5).begin(.01).end(.53),
+}
+
+// random take selection per phrase
+const W = {
+  S: "[s1|s2|s3|s4|s5]".inhabit(SK),
+  M: "[m1|m2|m3|m4|m5]".inhabit(SK),
+  F: "[f1|f2|f3|f4|f5]".inhabit(SK),
+}
+
+// 2-bar phrases (16 eighth notes = 3.75s at 128 BPM)
+// restricted to the 5 meaningful combinations:
+//   "sklaven" | "sklavenmacht" | "sklaven macht sklaven"
+//   "sklavenmacht macht sklaven" | "sklavenmacht macht sklavenmacht"
+let sentences = `[
+    S@4 ~@12
+  | ~@4 S@4 ~@8
+  | F@5 ~@11
+  | ~@4 F@5 ~@7
+  | S@3 M@2 S@4 ~@7
+  | ~@2 S@3 M@2 S@4 ~@5
+  | F@4 M@2 S@4 ~@6
+  | F@4 M@2 F@5 ~@5
+  | ~
+]`.slow(2).inhabit(W)
+
+let vox = sentences
+  .cut(1)
+  .sometimesBy(.18, x => x.speed(.84))     // darker, slower voice
+  .sometimesBy(.08, x => x.crush(5))
+  .pan(rand.range(.4, .6))
+  .shape(.35)
+  .hpf(180)
+  .room(.28).size(.5)
+  .delay(.3).delaytime(.352).delayfeedback(.38)
+  .gain(1.2)
+
+// "die blindheit ist vorbei": opens the breakdown (bar 32), darker pitch on alternate passes
+let blindheit = s("sklavenmacht:0")
+  .struct("<~!32 x ~!31>")
+  .speed("<1@64 .92@64>")
+  .room(1.0).size(.85)
+  .delay(.3).delaytime(.352).delayfeedback(.5)
+  .shape(.2)
+  .gain(1.3)
+
+// ---- VOCAL "SK" HI-HATS ---- //
+
+const SK_HAT = {
+  // closed hat: crisp "s" sibilance
+  c: "[c1|c2|c3]".inhabit({
+    c1: take(2).begin(.015).end(.055),
+    c2: take(4).begin(.022).end(.076),
+    c3: take(1).begin(.020).end(.070),
+  }),
+  // accent tick: sharp "k" plosive
+  k: "[k1|k2]".inhabit({
+    k1: take(2).begin(.090).end(.132),
+    k2: take(4).begin(.120).end(.168),
+  }),
+  // open hat: full "sk" or longer "s" hiss
+  o: "[o1|o2|o3]".inhabit({
+    o1: take(2).begin(.015).end(.132),
+    o2: take(4).begin(.022).end(.168),
+    o3: take(5).begin(.015).end(.060),
+  }),
+}
+
+let sk_hats = stack(
+  "c*16".inhabit(SK_HAT)
+    .degradeBy(.12)
+    .speed(rand.range(1.05, 1.35))
+    .decay(.05).sustain(0)
+    .hpf(2800)
+    .gain(perlin.range(1.5, 2.6)),
+  "[~ o ~ o, ~ ~ ~ [~ k?0.35]]".inhabit(SK_HAT)
+    .speed(1.1)
+    .decay(.15).sustain(0)
+    .hpf(2200)
+    .gain(1.45)
+)
+  .shape(.3)
+  .pan(sine.slow(4).range(.35, .65))
+  .room(.15)
+
+// ---- DRUMS, INDUSTRIAL PERCUSSION & TRANCE TRANSITIONS ---- //
+
+let kick = s("bd*4, [~ ~ ~ bd?0.25]*<0 0 0 1>")
+  .bank("RolandTR909")
+  .distort("1.6:.55")
+  .lpf(2400)
+  .gain(.95)
+
+// tight 80s gated EBM snare + clap on 2 & 4, ghost snare turnaround
+let snare = s("~ [sd,cp] ~ [sd,cp], ~ ~ ~ [~ sd?0.3]")
+  .bank("RolandTR909")
+  .shape(.25)
+  .room(.35).size(.35)
+  .gain(".7 .7 .7 .38")
+
+// trance build-up snare roll (bars 44-47) with beat-4 pre-drop vacuum on bar 47
+let buildup_snare = s("<sd*4 sd*8 sd*16 [sd*4 sd*4 sd*4 ~]>")
+  .bank("RolandTR909")
+  .speed("<1 1.06 1.14 1.24>")
+  .hpf("<400 700 1100 1600>")
+  .room(.35).size(.45)
+  .gain("<.3 .44 .6 .76>")
+
+// Front 242 mechanical rim + 909 ride industrial clatter
+let metal = s("~ ~ rim ~ ~ [rim?0.3 rd?0.5] ~ [~ rim]")
+  .bank("RolandTR909")
+  .speed("<1 1 1.12 .94>")
+  .hpf(900).lpf(5500)
+  .shape(.3)
+  .room(.25).size(.3)
+  .pan(sine.slow(3).range(.25, .75))
+  .gain(.42)
+
+// subtle 909 shimmer layered ONLY on the main climax (bars 48-55) for extra lift
+let hats909 = s("hh*16, ~ oh ~ oh")
+  .bank("RolandTR909")
+  .degradeBy(.2)
+  .gain(perlin.range(.1, .22))
+  .hpf(6500)
+  .pan(sine.slow(5).range(.7, .3))
+
+// breakdown entry (bar 32) and climax drop (bar 48) crash impact
+let crash = s("cr")
+  .bank("RolandTR909")
+  .struct("<~!32 x ~!15 x ~!15>")
+  .speed(.88)
+  .room(.85).size(.9)
+  .hpf(1800)
+  .gain(.55)
+
+// 8-bar trance white-noise riser (bars 40-47), cutting on beat 4 before the drop
+let riser = s("white*8")
+  .lpf("<500@40 600 850 1200 1700 2400 3400 4800 [6500 8000 9500 500] 500@16>")
+  .hpf(400)
+  .decay(.16).sustain(.2)
+  .room(.55).size(.7)
+  .gain("<0@40 .03 .05 .07 .09 .12 .15 .19 [.22 .24 .26 0] 0@16>")
+
+// ---- FRONT 242 × TRANCE SYNTHS (8-BAR D MINOR ARC) ---- //
+
+// 8-bar dark EBM/trance progression: D - D - Bb - A | D - D - C - A
+const roots = "<0 0 5 4 0 0 6 4>"
+
+// two Front 242 16th-note octave bass patterns alternating across 64 bars
+const bass_pat = arrange(
+  [32, "0 0 7 0 4 0 7 0 0 0 7 0 6 4 7 4"],
+  [16, "0 0 7 0 0 7 4 0 0 0 7 0 6 7 4 3"],
+  [16, "0 0 7 0 4 0 7 0 0 0 7 0 6 4 7 4"],
+)
+
+// coprime LFO (slow(24) vs 64-bar form -> 192-bar macro cycle)
+let bass = n(bass_pat
+    .sometimesBy(.08, x => x.add(7))
+    .add(roots))
+  .scale("D1:minor")
+  .s("sawtooth")
+  .lpf(sine.slow(24).range(340, 1550)).lpq(7)
+  .lpenv(3.2).lpd(.09)
+  .decay(.11).sustain(0)
+  .shape(.32)
+  .gain("[1 .65 .9 .7]*4")
+
+// cold Front 242 robotic FM/saw sequence (slow(12) LFO -> 192-bar macro cycle)
+let seq_lead = n("0 ~ 7 ~ 4 ~ 0 ~ 6 ~ 4 ~ 2 ~ 4 ~"
+    .add(roots))
+  .scale("D3:minor")
+  .s("sawtooth")
+  .fm(1.4).fmh(2)
+  .lpf(sine.slow(12).range(700, 2600)).lpq(5)
+  .lpenv(2.5).lpd(.08)
+  .decay(.11).sustain(0)
+  .delay(.28).delaytime(.352).delayfeedback(.35)
+  .room(.2).size(.35)
+  .pan(.58)
+  .gain(.3)
+
+// hypnotic 16th-note dark trance arpeggio with section-shaped filter + slow(20) drift
+const arp_lpf = "<600@16 950@8 1450@8 1900@8 950 1150 1450 1850 2300 2900 3700 4800 3200@8 900@8>"
+  .mul(sine.slow(20).range(.82, 1.18))
+
+let trance_arp = n("0 4 7 9 7 4 6 4 0 4 7 11 7 4 6 4"
+    .add(roots))
+  .scale("D3:minor")
+  .s("supersaw")
+  .lpf(arp_lpf).lpq(4)
+  .lpenv(2).lpd(.09)
+  .decay(.12).sustain(0)
+  .delay(.4).delaytime(.352).delayfeedback(.45)
+  .room(.45).size(.65)
+  .pan(sine.slow(3).range(.28, .72))
+  .gain(.24)
+
+// militant EBM power-fifth synth brass on peaks (clean octave + fifth)
+let brass = n("~ ~ ~ [0,4,7] ~ ~ [0,4,7] ~"
+    .add(roots))
+  .scale("D3:minor")
+  .s("supersaw")
+  .lpf(1650).lpq(2)
+  .lpenv(3).lpd(.14)
+  .attack(.005).decay(.18).sustain(0).release(.06)
+  .shape(.2)
+  .room(.3).size(.45)
+  .delay(.22).delaytime(.352).delayfeedback(.3)
+  .pan(.42)
+  .gain(.35)
+
+// dark power-fifth pad underneath (slow(40) LFO -> 320-bar macro cycle)
+let drone = n("<[0,4] [0,4] [5,9] [4,8] [0,4] [0,4] [6,10] [4,8]>")
+  .scale("D2:minor")
+  .s("supersaw")
+  .lpf(sine.slow(40).range(280, 820))
+  .attack(.35).release(1.2)
+  .room(.65).size(.8)
+  .gain(.22)
+
+// ---- SEAMLESS 64-BAR EBM × TRANCE FORM ---- //
+//  0- 7 groove (seamless entry from bar 63!)
+//  8-15 drive (+ snare, metal)
+// 16-23 sequence (+ seq_lead, trance_arp opening)
+// 24-31 first peak (+ brass)
+// 32-39 breakdown (crash + blindheit + drone + trance_arp + distant vox)
+// 40-47 build-up (bass, seq_lead, sk_hats, riser, bars 44-47 snare roll, bar 47 beat-4 cut)
+// 48-55 main climax (crash + everything wide open + 909 shimmer)
+// 56-63 DJ decompression (brass/arp drop 56, snare/metal/lead drop 60 -> seamless wrap to 0!)
+
+$: drone.seed(SEED)
+$: kick.mask("<1@32 0@16 1@16>").seed(SEED)
+$: snare.mask("<0@8 1@24 0@16 1@12 0@4>").seed(SEED)
+$: buildup_snare.mask("<0@44 1@4 0@16>").seed(SEED)
+$: sk_hats.mask("<1@32 0@8 1@7 [1 1 1 0] 1@16>").seed(SEED)
+$: hats909.mask("<0@48 1@8 0@8>").seed(SEED)
+$: metal.mask("<0@8 1@24 0@16 1@12 0@4>").seed(SEED)
+$: crash.seed(SEED)
+$: riser.mask("<0@40 1@7 [1 1 1 0] 0@16>").seed(SEED)
+$: bass.mask("<1@32 0@8 1@7 [1 1 1 0] 1@16>").seed(SEED)
+$: seq_lead.mask("<0@16 1@16 0@8 1@7 [1 1 1 0] 1@12 0@4>").seed(SEED)
+$: trance_arp.mask("<0@16 1@40 0@8>").seed(SEED)
+$: brass.mask("<0@24 1@8 0@16 1@8 0@8>").seed(SEED)
+$: vox.mask("<1@32 0@2 1@13 0 1@16>").seed(SEED)
+$: blindheit.seed(SEED)
