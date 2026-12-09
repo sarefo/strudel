@@ -1,12 +1,21 @@
 [
   {
-    "filename": "slavenmacht-ebm.strudel",
+    "filename": "sklavenmacht-ebm-v2.strudel",
+    "title": "Sklavenmacht EBM v2",
+    "author": "sarefo",
+    "version": "0.2",
+    "modified": "2026-12-09",
+    "stage": "building",
+    "path": "sklavenmacht-ebm-v2.strudel"
+  },
+  {
+    "filename": "sklavenmacht-ebm.strudel",
     "title": "Sklavenmacht EBM",
     "author": "sarefo",
     "version": "0.1",
     "modified": "2026-09-27",
     "stage": "building",
-    "path": "slavenmacht-ebm.strudel"
+    "path": "sklavenmacht-ebm.strudel"
   },
   {
     "filename": "heres_to_you.strudel",

@@ -1,0 +1,189 @@
+/*
+  @title   Sklavenmacht EBM v2
+  @by      sarefo
+  @version 0.2
+  @license CC BY-NC-SA
+  @url     https://sarefo.github.io/strudel
+  @details dark EBM; restricted German wordplay ("sklaven", "sklavenmacht",
+           "sklaven macht sklaven", "sklavenmacht macht sklaven",
+           "sklavenmacht macht sklavenmacht") + vocal "sk" hi-hats
+  @stage   [ ] published [x] building [ ] test
+*/
+
+samples('github:sarefo/strudel')
+setcpm(128 / 4)
+
+// new random seed on every evaluation, so two plays never match
+const SEED = Math.floor(Math.random() * 100000)
+
+// sklavenmacht samples:
+// 0   "die blindheit ist vorbei" (1.80s)
+// 1-5 takes of "sklavenmacht"    (spoken audio ~0.95-1.00s, trailing silence trimmed)
+
+// ---- WORDS ---- //
+
+const take = (i) => s("sklavenmacht").n(i)
+
+// waveform-measured word slices per take (S = sklaven, M = macht, F = sklavenmacht)
+const SK = {
+  s1: take(1).begin(.01).end(.44), m1: take(1).begin(.39).end(.66), f1: take(1).begin(.01).end(.66),
+  s2: take(2).begin(.02).end(.50), m2: take(2).begin(.44).end(.75), f2: take(2).begin(.02).end(.75),
+  s3: take(3).begin(.01).end(.48), m3: take(3).begin(.42).end(.63), f3: take(3).begin(.01).end(.63),
+  s4: take(4).begin(.02).end(.60), m4: take(4).begin(.55).end(.90), f4: take(4).begin(.02).end(.90),
+  s5: take(5).begin(.01).end(.38), m5: take(5).begin(.34).end(.53), f5: take(5).begin(.01).end(.53),
+}
+
+// random take selection per phrase
+const W = {
+  S: "[s1|s2|s3|s4|s5]".inhabit(SK),
+  M: "[m1|m2|m3|m4|m5]".inhabit(SK),
+  F: "[f1|f2|f3|f4|f5]".inhabit(SK),
+}
+
+// 2-bar phrases (16 eighth notes = 3.75s at 128 BPM) so every word lands cleanly
+// restricted to the 5 meaningful combinations:
+//   "sklaven"
+//   "sklavenmacht"
+//   "sklaven macht sklaven"
+//   "sklavenmacht macht sklaven"
+//   "sklavenmacht macht sklavenmacht"
+let sentences = `[
+    S@4 ~@12
+  | ~@4 S@4 ~@8
+  | F@5 ~@11
+  | ~@4 F@5 ~@7
+  | S@3 M@2 S@4 ~@7
+  | ~@2 S@3 M@2 S@4 ~@5
+  | F@4 M@2 S@4 ~@6
+  | F@4 M@2 F@5 ~@5
+  | ~
+]`.slow(2).inhabit(W)
+
+let vox = sentences
+  .cut(1)                                  // prevent consecutive words bleeding together
+  .sometimesBy(.2, x => x.speed(.84))      // darker, slower voice
+  .sometimesBy(.1, x => x.crush(5))
+  .pan(rand.range(.38, .62))
+  .shape(.35)
+  .hpf(160)
+  .room(.35).size(.6)
+  .delay(.3).delaytime(.352).delayfeedback(.4)
+  .gain(1.15)
+
+// "die blindheit ist vorbei": drops cleanly at the start of the breakdown (bar 16)
+let blindheit = s("sklavenmacht:0")
+  .struct("<~!16 x ~!15>")
+  .room(1.2).size(.9)
+  .delay(.25).delaytime(.352).delayfeedback(.5)
+  .shape(.2)
+  .gain(1.3)
+
+// ---- VOCAL "SK" HI-HATS ---- //
+// sliced from the initial "s" fricative (~55-70ms), "k" burst (~55ms),
+// and full "sk" onset (~155ms) of the sklavenmacht takes
+
+const SK_HAT = {
+  // closed hat: crisp "s" sibilance
+  c: "[c1|c2|c3]".inhabit({
+    c1: take(2).begin(.015).end(.055),
+    c2: take(4).begin(.022).end(.076),
+    c3: take(1).begin(.020).end(.070),
+  }),
+  // accent tick: sharp "k" plosive
+  k: "[k1|k2]".inhabit({
+    k1: take(2).begin(.090).end(.132),
+    k2: take(4).begin(.120).end(.168),
+  }),
+  // open hat: full "sk" or longer "s" hiss
+  o: "[o1|o2|o3]".inhabit({
+    o1: take(2).begin(.015).end(.132),
+    o2: take(4).begin(.022).end(.168),
+    o3: take(5).begin(.015).end(.060),
+  }),
+}
+
+let sk_hats = stack(
+  "c*16".inhabit(SK_HAT)
+    .degradeBy(.15)
+    .speed(rand.range(1.05, 1.35))
+    .decay(.055).sustain(0)
+    .hpf(2800)
+    .gain(perlin.range(1.6, 2.8)),
+  "[~ o ~ o, ~ ~ ~ [~ k?0.35]]".inhabit(SK_HAT)
+    .speed(1.1)
+    .decay(.16).sustain(0)
+    .hpf(2200)
+    .gain(1.5)
+)
+  .shape(.3)
+  .pan(sine.slow(4).range(.3, .7))
+  .room(.2)
+
+// ---- DRUMS ---- //
+
+let kick = s("bd*4, [~ ~ ~ bd?0.2]*<0 0 0 1>")
+  .bank("RolandTR909")
+  .distort("1.5:.6")
+  .lpf(2500)
+  .gain(.95)
+
+let clap = s("~ cp ~ cp, ~ ~ ~ [~ sd?0.3]")
+  .bank("RolandTR909")
+  .room(.3)
+  .gain(".65 .65 .65 .35")
+
+// optional 909 hat layer (unmute below if you want metallic shimmer under sk_hats)
+let hats909 = s("hh*16, ~ oh ~ oh")
+  .bank("RolandTR909")
+  .degradeBy(.25)
+  .gain(perlin.range(.08, .2))
+  .hpf(7000)
+  .pan(sine.slow(4).range(.7, .3))
+
+// ---- SYNTHS ---- //
+
+// root movement per bar, D minor
+const roots = "<0 0 2 -2>"
+
+let bass = n("[0 0 7 0]*4"
+    .sometimesBy(.12, x => x.add(3))       // random jumps up a fourth
+    .add(roots))
+  .scale("D1:minor")
+  .s("sawtooth")
+  .lpf(sine.slow(16).range(250, 1400)).lpq(9)
+  .lpenv(3).lpd(.1)
+  .decay(.13).sustain(0)
+  .shape(.3)
+  .gain("[1 .7 .85 .7]*4")
+
+let drone = n("<[0,4] [0,4] [2,6] [-2,2]>")
+  .scale("D2:minor")
+  .s("supersaw")
+  .lpf(sine.slow(32).range(300, 900))
+  .attack(.4).release(1.5)
+  .room(.8).size(.9)
+  .gain(.28)
+
+// dissonant stabs (minor + flat fifth)
+let stabs = note("~ ~ ~ [d3,f3,ab3] ~ ~ [d3,f3,ab3] ~")
+  .add(note("<0 0 3 -4>"))                 // same root movement, semitones
+  .s("square")
+  .degradeBy(.35)
+  .lpf(1800)
+  .decay(.15).sustain(0)
+  .delay(.4).delaytime(.352).delayfeedback(.45)
+  .room(.5)
+  .gain(.35)
+
+// ---- FORM (32 bars, looping) ---- //
+// 0-3 intro | 4-15 drive | 16-19 breakdown | 20-31 full
+
+$: drone.seed(SEED)
+$: kick.mask("<0@4 1@12 0@4 1@12>").seed(SEED)
+$: clap.mask("<0@8 1@8 0@4 1@12>").seed(SEED)
+$: sk_hats.mask("<1@16 0@2 1@14>").seed(SEED)
+_$: hats909.mask("<1@16 0@2 1@14>").seed(SEED)
+$: bass.mask("<0@4 1@12 0@2 1@14>").seed(SEED)
+$: stabs.mask("<0@12 1@4 0@4 1@12>").seed(SEED)
+$: vox.mask("<0@2 1@14 0@2 1@14>").seed(SEED)
+$: blindheit.seed(SEED)
