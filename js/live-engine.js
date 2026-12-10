@@ -385,21 +385,35 @@ export class StrudelLiveEngine {
 
       const prebake = async () => {
         const ds = 'https://raw.githubusercontent.com/felixroos/dough-samples/main/';
+        const strudelNs = window.strudel || {};
+        const regSynths = window.registerSynthSounds || strudelNs.registerSynthSounds;
+        const regSf = window.registerSoundfonts || strudelNs.registerSoundfonts;
+        const loadSamples = window.samples || strudelNs.samples;
+        const loadAliasBank = window.aliasBank || strudelNs.aliasBank;
+
         const tasks = [];
-        if (typeof window.registerSynthSounds === 'function') {
-          tasks.push(Promise.resolve(window.registerSynthSounds()).catch(() => {}));
+        if (typeof regSynths === 'function') {
+          tasks.push(Promise.resolve(regSynths()).catch(() => {}));
         }
-        if (typeof window.registerSoundfonts === 'function') {
-          tasks.push(Promise.resolve(window.registerSoundfonts()).catch(() => {}));
+        if (typeof regSf === 'function') {
+          tasks.push(Promise.resolve(regSf()).catch(() => {}));
+        } else {
+          // Load GM soundfonts in background for gm_* tracks without blocking playback
+          import('https://esm.sh/@strudel/soundfonts@1.4.0')
+            .then((mod) => mod?.registerSoundfonts?.())
+            .catch(() => {});
         }
-        if (typeof window.samples === 'function') {
+        if (typeof loadSamples === 'function') {
           tasks.push(
-            window.samples(`${ds}tidal-drum-machines.json`).catch(() => {}),
-            window.samples(`${ds}Dirt-Samples.json`).catch(() => {}),
-            window.samples(`${ds}piano.json`).catch(() => {}),
-            window.samples(`${ds}vcsl.json`).catch(() => {}),
-            window.samples('./strudel.json').catch(() => {}),
+            loadSamples(`${ds}tidal-drum-machines.json`).catch(() => {}),
+            loadSamples(`${ds}Dirt-Samples.json`).catch(() => {}),
+            loadSamples(`${ds}piano.json`).catch(() => {}),
+            loadSamples(`${ds}vcsl.json`).catch(() => {}),
+            loadSamples('./strudel.json').catch(() => {}),
           );
+        }
+        if (typeof loadAliasBank === 'function') {
+          tasks.push(loadAliasBank(`${ds}tidal-drum-machines-alias.json`).catch(() => {}));
         }
         await Promise.allSettled(tasks);
       };
@@ -415,16 +429,21 @@ export class StrudelLiveEngine {
         },
       });
 
+      const strudelNs = window.strudel || {};
+      const replFn = window.repl || strudelNs.repl;
+      const webaudioOut = window.webaudioOutput || strudelNs.webaudioOutput;
+      const getAC = window.getAudioContext || strudelNs.getAudioContext;
+
       // Locate scheduler / repl
       if (initRes && initRes.scheduler) {
         this.repl = initRes;
         this.scheduler = initRes.scheduler;
-      } else if (typeof window.repl === 'function' && window.webaudioOutput && window.getAudioContext) {
+      } else if (typeof replFn === 'function' && webaudioOut && getAC) {
         // Construct our own dedicated repl using Strudel's already-booted WebAudio output
         this.transpiler = await this._resolveTranspiler();
-        this.repl = window.repl({
-          defaultOutput: window.webaudioOutput,
-          getTime: () => window.getAudioContext().currentTime,
+        this.repl = replFn({
+          defaultOutput: webaudioOut,
+          getTime: () => getAC().currentTime,
           transpiler: this.transpiler,
         });
         this.scheduler = this.repl.scheduler;
@@ -434,9 +453,18 @@ export class StrudelLiveEngine {
         this.transpiler = await this._resolveTranspiler();
       }
 
-      // Ensure visualization methods don't throw when files call .pianoroll() / ._scope()
-      const PatternCtor = window.Pattern;
+      // Ensure visualization methods & seed() exist on Pattern.prototype
+      const PatternCtor = window.Pattern || strudelNs.Pattern;
       if (PatternCtor && PatternCtor.prototype) {
+        if (typeof PatternCtor.prototype.seed !== 'function') {
+          PatternCtor.prototype.seed = function (n) {
+            const pat = this;
+            return new PatternCtor((state) => {
+              const { randSeed: _ignored, ...controls } = state.controls || {};
+              return pat.query(state.setControls({ ...controls, randSeed: n }));
+            }, pat._steps);
+          };
+        }
         for (const m of [
           'pianoroll', '_pianoroll', 'punchcard', '_punchcard',
           'scope', '_scope', 'spectrum', '_spectrum', 'spiral', '_spiral', 'markcss',
@@ -464,7 +492,7 @@ export class StrudelLiveEngine {
       return window.strudel.transpiler;
     }
     try {
-      const mod = await import('https://esm.sh/@strudel/transpiler@1.2.6');
+      const mod = await import('https://esm.sh/@strudel/transpiler@1.4.0');
       if (typeof mod.transpiler === 'function') return mod.transpiler;
     } catch (e) {
       console.warn('Could not load @strudel/transpiler from esm.sh:', e);
@@ -554,7 +582,7 @@ export class StrudelLiveEngine {
   _installEvalHooks() {
     if (!this._captureState) return;
     const cap = this._captureState;
-    const PatternCtor = window.Pattern;
+    const PatternCtor = window.Pattern || window.strudel?.Pattern;
     const proto = PatternCtor?.prototype;
 
     cap.saved = {
@@ -667,7 +695,7 @@ export class StrudelLiveEngine {
   _restoreEvalHooks() {
     const cap = this._captureState;
     if (!cap || !cap.saved) return;
-    const proto = window.Pattern?.prototype;
+    const proto = (window.Pattern || window.strudel?.Pattern)?.prototype;
     const s = cap.saved;
     if (proto) {
       if (s.p) proto.p = s.p;
@@ -858,7 +886,8 @@ export class StrudelLiveEngine {
     await this.boot();
     // Resume AudioContext if suspended
     try {
-      const ac = typeof window.getAudioContext === 'function' ? window.getAudioContext() : null;
+      const getAC = window.getAudioContext || window.strudel?.getAudioContext;
+      const ac = typeof getAC === 'function' ? getAC() : null;
       if (ac && ac.state === 'suspended') {
         await ac.resume();
       }
