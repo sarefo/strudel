@@ -5,9 +5,9 @@
   @license CC BY-NC-SA
   @url     https://sarefo.github.io/strudel
   @details Gritty industrial Front 242 EBM × Trance seamless 64-bar club loop:
-           opens with "sklavenmacht ... sklaven macht sklaven" followed by a
-           balanced mix of all phrases, semi-random DJ high/low-pass filter washes,
-           counter-rotating stereo panorama sweeps, prime-period LFOs & dry factory metal
+           opens with "sklavenmacht • sklaven macht sklaven • sklavenmacht macht sklaven",
+           clean non-overlapping vocal slices + slow dark warehouse reverb (no stutter delay),
+           semi-random DJ high/low-pass washes & counter-rotating stereo panorama sweeps
   @stage   [ ] published [x] building [ ] test
 */
 
@@ -25,13 +25,13 @@ const SEED = Math.floor(Math.random() * 100000)
 
 const take = (i) => s("sklavenmacht").n(i)
 
-// waveform-measured word slices per take (S = sklaven, M = macht, F = sklavenmacht)
+// clean non-overlapping word slices per take (S ends cleanly BEFORE "m" of "macht")
 const SK = {
-  s1: take(1).begin(.01).end(.44), m1: take(1).begin(.39).end(.66), f1: take(1).begin(.01).end(.66),
-  s2: take(2).begin(.02).end(.50), m2: take(2).begin(.44).end(.75), f2: take(2).begin(.02).end(.75),
-  s3: take(3).begin(.01).end(.48), m3: take(3).begin(.42).end(.63), f3: take(3).begin(.01).end(.63),
-  s4: take(4).begin(.02).end(.60), m4: take(4).begin(.55).end(.90), f4: take(4).begin(.02).end(.90),
-  s5: take(5).begin(.01).end(.38), m5: take(5).begin(.34).end(.53), f5: take(5).begin(.01).end(.53),
+  s1: take(1).begin(.01).end(.39), m1: take(1).begin(.40).end(.66), f1: take(1).begin(.01).end(.66),
+  s2: take(2).begin(.02).end(.44), m2: take(2).begin(.45).end(.75), f2: take(2).begin(.02).end(.75),
+  s3: take(3).begin(.01).end(.43), m3: take(3).begin(.44).end(.63), f3: take(3).begin(.01).end(.63),
+  s4: take(4).begin(.02).end(.55), m4: take(4).begin(.56).end(.90), f4: take(4).begin(.02).end(.90),
+  s5: take(5).begin(.01).end(.34), m5: take(5).begin(.35).end(.53), f5: take(5).begin(.01).end(.53),
 }
 
 // random take selection per word
@@ -41,73 +41,80 @@ const W = {
   F: "[f1|f2|f3|f4|f5]".inhabit(SK),
 }
 
-// Bars 0-3: signature opening -> "sklavenmacht" (bars 0-1), "sklaven macht sklaven" (bars 2-3)
-const intro_sentences = `<[F@5 ~@11] [S@3 M@2 S@4 ~@7]>`.slow(2).inhabit(W)
+// Bars 0-5: signature 3-part opening ->
+//   0-1: "sklavenmacht"
+//   2-3: "sklaven macht sklaven"
+//   4-5: "sklavenmacht macht sklaven"
+const intro_sentences = `<
+  [F@5 ~@11]
+  [S@3 M@2 S@4 ~@7]
+  [F@5 M@2 S@4 ~@5]
+>`.slow(2).inhabit(W)
 
-// Bars 4-63: alternating 2-bar pools for a healthy, balanced mix of
-// "sklaven macht sklaven", "sklavenmacht", "sklaven", "sklavenmacht macht sklaven",
-// plus occasional "sklavenmacht macht sklavenmacht"
+// Bars 6-63: alternating 2-bar pools cycling the three core phrases evenly
+// ("sklavenmacht", "sklaven macht sklaven", "sklavenmacht macht sklaven")
+// plus occasional isolated "sklaven" and breathing rests
 const body_sentences = `<
-  [F@5 ~@11 | ~@4 F@5 ~@7 | S@3 M@2 S@4 ~@7 | ~@2 S@3 M@2 S@4 ~@5 | S@4 ~@12 | F@4 M@2 S@4 ~@6 | ~]
-  [~@4 S@3 M@2 S@4 ~@3 | S@3 ~ M@2 ~ S@4 ~@5 | ~@2 F@5 ~@9 | ~@6 S@4 ~@6 | ~@2 S@4 ~@10 | ~@2 F@4 M@2 S@4 ~@4 | F@4 M@2 F@5 ~@5 | ~]
+  [F@5 ~@11 | ~@4 F@5 ~@7 | S@3 M@2 S@4 ~@7 | ~@2 S@3 M@2 S@4 ~@5 | F@5 M@2 S@4 ~@5 | ~@2 F@5 M@2 S@4 ~@3 | S@4 ~@12 | ~]
+  [~@2 F@5 ~@9 | ~@5 F@5 ~@6 | ~@4 S@3 M@2 S@4 ~@3 | S@3 ~ M@2 ~ S@4 ~@5 | ~ F@5 M@2 S@4 ~@4 | ~@3 F@5 M@2 S@4 ~@2 | ~@6 S@4 ~@6 | ~]
 >`.slow(2).inhabit(W)
 
 const sentences = arrange(
-  [4, intro_sentences],
-  [60, body_sentences],
+  [6, intro_sentences],
+  [58, body_sentences],
 )
 
+// slow dark warehouse reverb (no quick slapback delay stutter!)
 const vox_base = sentences
   .cut(1)
   .pan(perlin.slow(6).range(.28, .72))
   .shape(.46)
   .hpf(210)
-  .room(.34).size(.58)
-  .delay(.28).delaytime(.352).delayfeedback(.38)
+  .room(.44).size(.74)
   .gain(1.2)
 
-// cohesive industrial vocal treatments (intro stays clean & commanding; body mixes FX + pan/filter sweeps)
+// cohesive industrial vocal treatments (intro stays clean & commanding; slow .703s dub echo only on "dub")
 const VOX_FX = {
   clean: vox_base,
   dark:  vox_base.speed(.83),                                           // darker, menacing pitch
   crush: vox_base.crush(5).shape(.56),                                  // gritty digital crunch
   mega:  vox_base.bpf(1350).bpq(2.2).shape(.56).pan(sine.slow(2).range(.2, .8)).gain(1.55),
-  dub:   vox_base.delay(.55).delayfeedback(.58).room(.52).size(.7).pan(sine.slow(3).range(.15, .85)),
+  dub:   vox_base.delay(.44).delaytime(.703).delayfeedback(.46).room(.62).size(.84).pan(sine.slow(3).range(.15, .85)),
   sweep: vox_base.bpf(sine.fast(1).range(600, 2600)).bpq(1.8).pan(sine.slow(2).range(.12, .88)).gain(1.45),
 }
 
 let vox = arrange(
-  [4, "clean"],
-  [60, "[clean|clean|clean|dark|dark|crush|mega|dub|sweep]".slow(2).early(17)],
+  [6, "clean"],
+  [58, "[clean|clean|clean|dark|dark|crush|mega|dub|sweep]".slow(2).early(17)],
 ).pick(VOX_FX)
 
-// "die blindheit ist vorbei": opens breakdown (bar 32), 3 pitch states across 192 bars
+// "die blindheit ist vorbei": opens breakdown (bar 32), slow cavernous reverb, 3 pitch states across 192 bars
 let blindheit = s("sklavenmacht:0")
   .struct("<~!32 x ~!31>")
   .speed("<1@64 .93@64 .87@64>")
   .shape(.34)
   .hpf(180)
   .pan(sine.slow(3).range(.3, .7))
-  .room(1.0).size(.88)
-  .delay(.32).delaytime(.352).delayfeedback(.52)
+  .room(1.0).size(.9)
+  .delay(.32).delaytime(.703).delayfeedback(.48)
   .gain(1.32)
 
 // ---- SEMI-RANDOM DJ FILTER WASHES ---- //
 
-// occasional 1-bar DJ high-pass wash (mostly 30Hz full weight, sometimes sweeps up or down)
+// occasional 1-bar DJ high-pass wash (keeps bars 0-5 opening & 48-51 drop full sub)
 const kick_hpf_pool = "[30|30|30|30|30|30|30|[50 120 220 320]]"
 const kick_hpf = arrange(
-  [4, "30"],
-  [44, kick_hpf_pool],
+  [6, "30"],
+  [42, kick_hpf_pool],
   [4, "30"],
   [12, kick_hpf_pool],
 )
 
-// occasional 1-bar high-pass lift on bass (keeps bars 0-3 & 48-51 full sub)
+// occasional 1-bar high-pass lift on bass (keeps bars 0-5 opening & 48-51 drop full sub)
 const bass_hpf_pool = "[30|30|30|30|30|30|[70 180 320 460]|[340 200 100 35]]".early(7)
 const bass_hpf = arrange(
-  [4, "30"],
-  [44, bass_hpf_pool],
+  [6, "30"],
+  [42, bass_hpf_pool],
   [4, "30"],
   [12, bass_hpf_pool],
 )
@@ -351,8 +358,8 @@ let drone = n("<[0,4] [0,4] [5,9] [4,8] [0,4] [0,4] [6,10] [4,8] [0,4] [0,4] [5,
   .gain(.23)
 
 // ---- SEAMLESS 64-BAR INDUSTRIAL EBM × TRANCE FORM ---- //
-//  0- 3 signature opening ("sklavenmacht ... sklaven macht sklaven", full sub)
-//  4- 7 groove
+//  0- 5 signature opening ("sklavenmacht • sklaven macht sklaven • sklavenmacht macht sklaven", full sub)
+//  6- 7 groove
 //  8-15 drive (+ snare, mechanical metal)
 // 16-23 sequence (+ seq_lead, trance_arp opening)
 // 24-31 first peak (+ brass)
