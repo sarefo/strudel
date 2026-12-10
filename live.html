@@ -149,6 +149,7 @@
 
         <div class="inspector-actions">
           <span id="evalStatus" class="status-pill">Idle</span>
+          <button id="vimToggleBtn" class="btn btn-toggle btn-sm" title="Toggle Vim keybindings in code editors (:w hot-swaps live!)">VIM</button>
           <button id="undoCodeBtn" class="btn btn-subtle btn-sm" title="Undo last code change" disabled>Undo</button>
           <button id="applyCodeBtn" class="btn btn-play btn-sm" title="Hot-swap code live (Ctrl+Enter)">Apply (Ctrl+↵)</button>
         </div>
@@ -160,8 +161,8 @@
       </div>
 
       <div class="inspector-footer">
-        <span><strong>Ctrl+Enter</strong> live hot-swap (old groove keeps playing on typos)</span>
-        <span><strong>Ctrl+Space</strong> autocomplete • <strong>Ctrl+/</strong> toggle comment</span>
+        <span><strong>Ctrl+Enter</strong> (or Vim <strong>:w</strong>) live hot-swap</span>
+        <span><strong>Hover</strong> any function for docs • <strong>Ctrl+Space</strong> autocomplete</span>
         <span><strong>Alt+Drag</strong> any number to scrub live</span>
         <span><strong>Drag track name</strong> to reorder • <strong>Drag ruler</strong> to loop</span>
       </div>

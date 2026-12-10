@@ -14,6 +14,10 @@ import {
 import {
   createStrudelEditor,
   setRepoSampleNames,
+  loadStrudelDocs,
+  isVimEnabled,
+  setVimEnabled,
+  setOnVimWrite,
   QUICK_SNIPPETS,
 } from './live-editor.js';
 
@@ -85,6 +89,7 @@ const el = {
   bakeVoiceBtn: document.getElementById('bakeVoiceBtn'),
   resetVoiceBtn: document.getElementById('resetVoiceBtn'),
   evalStatus: document.getElementById('evalStatus'),
+  vimToggleBtn: document.getElementById('vimToggleBtn'),
   undoCodeBtn: document.getElementById('undoCodeBtn'),
   applyCodeBtn: document.getElementById('applyCodeBtn'),
   focusedEditorWrap: document.getElementById('focusedEditorWrap'),
@@ -1697,6 +1702,28 @@ function bindEvents() {
     evaluateCurrentCode({ autostart: false, preserveOverrides: true });
   });
 
+  // Vim mode toggle (shared across all open CodeMirror editors, persisted in localStorage)
+  const syncVimBtn = () => {
+    const on = isVimEnabled();
+    el.vimToggleBtn.classList.toggle('active', on);
+    el.vimToggleBtn.textContent = on ? 'VIM ✓' : 'VIM';
+  };
+  syncVimBtn();
+  setOnVimWrite(() => {
+    evaluateCurrentCode({ autostart: false, preserveOverrides: true });
+    showToast('Vim :w — hot-swapped live');
+  });
+  el.vimToggleBtn.addEventListener('click', async () => {
+    el.vimToggleBtn.disabled = true;
+    try {
+      const next = await setVimEnabled(!isVimEnabled());
+      syncVimBtn();
+      showToast(next ? 'Vim mode ON (:w hot-swaps live)' : 'Vim mode OFF');
+    } finally {
+      el.vimToggleBtn.disabled = false;
+    }
+  });
+
   el.undoCodeBtn.addEventListener('click', () => {
     if (!state.codeHistory.length) return;
     state.code = state.codeHistory.pop();
@@ -1733,6 +1760,7 @@ function bindEvents() {
 // ---------- Boot ----------
 updateSeedUI();
 bindEvents();
+loadStrudelDocs();
 loadRepoSamplesForAutocomplete();
 loadTrackList();
 requestAnimationFrame(animFrame);

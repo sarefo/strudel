@@ -1,14 +1,29 @@
 /**
  * Lightweight CodeMirror 6 editor wrapper tailored for Strudel live-coding:
  * - Custom studio dark syntax highlighting (mini-notation strings pop in warm gold)
- * - Context-aware Strudel autocomplete (methods, synths, GM instruments, drum banks,
+ * - Official Strudel docs (449+ functions + 132 aliases) in BOTH autocomplete popups
+ *   AND mouse-hover documentation tooltips (just like strudel.cc)
+ * - Context-aware autocomplete (methods, synths, GM instruments, drum banks,
  *   scales, repo samples, continuous signals, and current-file const/let symbols)
- * - Ctrl+Enter live hot-swap, Ctrl+/ comment toggle, bracket matching
- * - Alt+Drag number scrubbing directly inside the editor
+ * - Vim mode toggle (@replit/codemirror-vim, with :w mapped to live hot-swap!)
+ * - Ctrl+Enter live hot-swap, Ctrl+/ comment toggle, bracket matching, Alt+Drag scrubbing
  * - Automatic plain-<textarea> fallback if CDN is unreachable
  */
 
 let cmPromise = null;
+let vimPromise = null;
+let docsPromise = null;
+let strudelDocs = { docs: {}, aliases: {} };
+
+let vimEnabled = false;
+try {
+  vimEnabled = localStorage.getItem('strudel-live-vim') === '1';
+} catch { /* ignore */ }
+
+// Track all live editor instances so toggling Vim updates every editor immediately
+const activeEditors = new Set();
+let onVimWriteCallback = null;
+
 let repoSampleNames = [
   'sklavenmacht', 'zaz', 'brazil', 'botanik', 'darkstar',
   'googoosh', 'mutante', 'reefer', 'russian', 'sstroopers', 'swing', 'zombi',
@@ -18,6 +33,69 @@ export function setRepoSampleNames(names) {
   if (Array.isArray(names) && names.length) {
     repoSampleNames = [...new Set(names)];
   }
+}
+
+export function isVimEnabled() {
+  return vimEnabled;
+}
+
+export function setOnVimWrite(fn) {
+  onVimWriteCallback = fn;
+}
+
+/**
+ * Toggle Vim mode across all active CodeMirror editors (persisted in localStorage).
+ */
+export async function setVimEnabled(enabled) {
+  vimEnabled = Boolean(enabled);
+  try {
+    localStorage.setItem('strudel-live-vim', vimEnabled ? '1' : '0');
+  } catch { /* ignore */ }
+
+  let vimExt = [];
+  if (vimEnabled) {
+    const vimMod = await loadVimExtension();
+    if (vimMod?.vim) {
+      vimExt = [vimMod.vim()];
+    } else {
+      vimEnabled = false;
+      return false;
+    }
+  }
+
+  for (const ed of activeEditors) {
+    ed._applyVim(vimExt);
+  }
+  return vimEnabled;
+}
+
+/**
+ * Load official Strudel documentation JSON once (extracted from @strudel/* JSDocs).
+ */
+export function loadStrudelDocs() {
+  if (!docsPromise) {
+    docsPromise = fetch('data/strudel-docs.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json && json.docs) {
+          strudelDocs = json;
+          rebuildDocCompletionCaches();
+        }
+        return strudelDocs;
+      })
+      .catch(() => strudelDocs);
+  }
+  return docsPromise;
+}
+
+function lookupDoc(name) {
+  if (!name) return null;
+  if (strudelDocs.docs[name]) return { name, ...strudelDocs.docs[name] };
+  const target = strudelDocs.aliases[name];
+  if (target && strudelDocs.docs[target]) {
+    return { name, canonical: target, ...strudelDocs.docs[target] };
+  }
+  return null;
 }
 
 async function loadCodeMirror() {
@@ -48,126 +126,171 @@ async function loadCodeMirror() {
   return cmPromise;
 }
 
+async function loadVimExtension() {
+  if (!vimPromise) {
+    const deps = '?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.5,@codemirror/language@6.11.0,@codemirror/commands@6.8.1';
+    vimPromise = import(`https://esm.sh/@replit/codemirror-vim@6.2.1${deps}`)
+      .then((mod) => {
+        // Map Vim `:w` to live hot-swap (just like saving in a live-coding IDE!)
+        if (mod?.Vim?.defineEx) {
+          try {
+            mod.Vim.defineEx('write', 'w', () => {
+              onVimWriteCallback?.();
+            });
+          } catch { /* ignore */ }
+        }
+        return mod;
+      })
+      .catch((err) => {
+        console.warn('Could not load @replit/codemirror-vim:', err);
+        vimPromise = null;
+        return null;
+      });
+  }
+  return vimPromise;
+}
+
+// ---------- Rich Help Card DOM Renderer (Autocomplete + Hover) ----------
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatMiniMarkdown(text) {
+  return escapeHtml(text)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\n\n+/g, '</p><p>')
+    .replace(/\n/g, '<br>');
+}
+
+function renderDocCardDOM(doc) {
+  const dom = document.createElement('div');
+  dom.className = 'strudel-doc-card';
+
+  // Header: name(params) + aliases
+  const sigParams = (doc.params || []).map((p) => p.name).join(', ');
+  const header = document.createElement('div');
+  header.className = 'doc-card-header';
+  header.innerHTML = `<span class="doc-fn">${escapeHtml(doc.name)}</span><span class="doc-sig">(${escapeHtml(sigParams)})</span>`;
+  if (doc.canonical) {
+    header.innerHTML += `<span class="doc-alias">alias of ${escapeHtml(doc.canonical)}</span>`;
+  } else if (doc.syns?.length) {
+    header.innerHTML += `<span class="doc-alias">aka ${escapeHtml(doc.syns.slice(0, 4).join(', '))}</span>`;
+  }
+  dom.appendChild(header);
+
+  // Description
+  if (doc.desc) {
+    const descEl = document.createElement('div');
+    descEl.className = 'doc-card-desc';
+    descEl.innerHTML = `<p>${formatMiniMarkdown(doc.desc)}</p>`;
+    dom.appendChild(descEl);
+  }
+
+  // Parameters
+  if (doc.params?.length) {
+    const pList = document.createElement('div');
+    pList.className = 'doc-card-params';
+    for (const p of doc.params.slice(0, 5)) {
+      const row = document.createElement('div');
+      row.className = 'doc-param-row';
+      const typeHtml = p.type ? `<span class="doc-ptype">${escapeHtml(p.type)}</span>` : '';
+      const descHtml = p.desc ? `<span class="doc-pdesc">— ${formatMiniMarkdown(p.desc)}</span>` : '';
+      row.innerHTML = `<span class="doc-pname">${escapeHtml(p.name)}</span>${typeHtml}${descHtml}`;
+      pList.appendChild(row);
+    }
+    dom.appendChild(pList);
+  }
+
+  // Example
+  if (doc.example) {
+    const pre = document.createElement('pre');
+    pre.className = 'doc-card-example';
+    pre.textContent = doc.example;
+    dom.appendChild(pre);
+  }
+
+  return dom;
+}
+
 // ---------- Strudel Autocomplete Dictionaries ----------
 
-const STRUDEL_METHODS = [
-  // Sound & synthesis
-  { label: 's', type: 'method', detail: '(sound)', info: 'Select synth or sample bank' },
-  { label: 'sound', type: 'method', detail: '(sound)', info: 'Select synth or sample bank' },
-  { label: 'bank', type: 'method', detail: '("RolandTR909")', info: 'Select drum machine bank' },
-  { label: 'note', type: 'method', detail: '("c3 e3 g3")', info: 'Set note pitch pattern' },
-  { label: 'n', type: 'method', detail: '("0 2 4")', info: 'Sample index or scale degree' },
-  { label: 'scale', type: 'method', detail: '("D3:minor")', info: 'Map scale degrees to notes' },
-  { label: 'transpose', type: 'method', detail: '(semitones)', info: 'Transpose pitch in semitones' },
-  { label: 'fm', type: 'method', detail: '(depth)', info: 'FM synthesis modulation depth' },
-  { label: 'fmh', type: 'method', detail: '(ratio)', info: 'FM harmonicity ratio' },
-  { label: 'speed', type: 'method', detail: '(rate)', info: 'Sample playback speed / pitch' },
-  { label: 'begin', type: 'method', detail: '(0..1)', info: 'Sample start position' },
-  { label: 'end', type: 'method', detail: '(0..1)', info: 'Sample end position' },
-  { label: 'cut', type: 'method', detail: '(group)', info: 'Choke/cut group for overlapping voices' },
-  { label: 'clip', type: 'method', detail: '(factor)', info: 'Scale event duration' },
-  { label: 'splice', type: 'method', detail: '(n, pat)', info: 'Slice sample into n parts and resequence' },
+const PRIORITY_METHODS = new Set([
+  's', 'sound', 'bank', 'note', 'n', 'scale', 'transpose', 'fm', 'fmh', 'speed',
+  'begin', 'end', 'cut', 'clip', 'splice', 'lpf', 'lpq', 'lpenv', 'lpd', 'hpf',
+  'hpq', 'bpf', 'bpq', 'vowel', 'gain', 'postgain', 'attack', 'decay', 'sustain',
+  'release', 'pan', 'room', 'size', 'delay', 'delaytime', 'delayfeedback', 'shape',
+  'distort', 'crush', 'coarse', 'phaser', 'orbit', 'mask', 'struct', 'euclid',
+  'slow', 'fast', 'early', 'late', 'rev', 'jux', 'off', 'superimpose', 'sometimes',
+  'sometimesBy', 'often', 'rarely', 'every', 'degrade', 'degradeBy', 'add', 'sub',
+  'mul', 'range', 'segment', 'inhabit', 'pick', 'seed',
+]);
 
-  // Filters & tone
-  { label: 'lpf', type: 'method', detail: '(hz)', info: 'Low-pass filter cutoff frequency' },
-  { label: 'lpq', type: 'method', detail: '(q)', info: 'Low-pass filter resonance (Q)' },
-  { label: 'lpenv', type: 'method', detail: '(depth)', info: 'Low-pass filter envelope depth' },
-  { label: 'lpd', type: 'method', detail: '(sec)', info: 'Low-pass filter envelope decay' },
-  { label: 'hpf', type: 'method', detail: '(hz)', info: 'High-pass filter cutoff frequency' },
-  { label: 'hpq', type: 'method', detail: '(q)', info: 'High-pass filter resonance (Q)' },
-  { label: 'bpf', type: 'method', detail: '(hz)', info: 'Band-pass filter center frequency' },
-  { label: 'bpq', type: 'method', detail: '(q)', info: 'Band-pass filter resonance (Q)' },
-  { label: 'vowel', type: 'method', detail: '("a e i o u")', info: 'Formant vowel filter' },
-
-  // Envelope & dynamics
-  { label: 'gain', type: 'method', detail: '(0..1.5)', info: 'Voice volume / amplitude' },
-  { label: 'postgain', type: 'method', detail: '(mul)', info: 'Post-FX gain multiplier' },
-  { label: 'attack', type: 'method', detail: '(sec)', info: 'Amplitude envelope attack time' },
-  { label: 'decay', type: 'method', detail: '(sec)', info: 'Amplitude envelope decay time' },
-  { label: 'sustain', type: 'method', detail: '(0..1)', info: 'Amplitude envelope sustain level' },
-  { label: 'release', type: 'method', detail: '(sec)', info: 'Amplitude envelope release time' },
-  { label: 'pan', type: 'method', detail: '(0..1)', info: 'Stereo pan (0=left, 0.5=center, 1=right)' },
-
-  // Space & grit FX
-  { label: 'room', type: 'method', detail: '(0..1)', info: 'Reverb wet send level' },
-  { label: 'size', type: 'method', detail: '(0..1)', info: 'Reverb room size' },
-  { label: 'delay', type: 'method', detail: '(0..1)', info: 'Delay wet send level' },
-  { label: 'delaytime', type: 'method', detail: '(sec)', info: 'Delay time in seconds' },
-  { label: 'delayfeedback', type: 'method', detail: '(0..0.9)', info: 'Delay feedback amount' },
-  { label: 'shape', type: 'method', detail: '(0..1)', info: 'Waveshaper saturation / grit' },
-  { label: 'distort', type: 'method', detail: '(amt)', info: 'Distortion drive' },
-  { label: 'crush', type: 'method', detail: '(bits)', info: 'Bitcrusher bit depth (e.g. 4–8)' },
-  { label: 'coarse', type: 'method', detail: '(n)', info: 'Sample-rate reduction factor' },
-  { label: 'phaser', type: 'method', detail: '(rate)', info: 'Phaser effect rate' },
-  { label: 'orbit', type: 'method', detail: '(n)', info: 'Audio FX bus orbit number' },
-
-  // Arrangement, rhythm & generative evolution
-  { label: 'mask', type: 'method', detail: '("<1@16 0@8>")', info: 'Gate voice on/off across bars' },
-  { label: 'struct', type: 'method', detail: '("x ~ x ~")', info: 'Apply rhythmic trigger structure' },
-  { label: 'euclid', type: 'method', detail: '(pulses, steps)', info: 'Euclidean rhythm distribution' },
-  { label: 'slow', type: 'method', detail: '(factor)', info: 'Stretch pattern over N cycles' },
-  { label: 'fast', type: 'method', detail: '(factor)', info: 'Speed up pattern by N×' },
-  { label: 'early', type: 'method', detail: '(cycles)', info: 'Shift pattern earlier (great for decorrelating pools)' },
-  { label: 'late', type: 'method', detail: '(cycles)', info: 'Shift pattern later in time' },
-  { label: 'rev', type: 'method', detail: '()', info: 'Reverse pattern each cycle' },
-  { label: 'jux', type: 'method', detail: '(fn)', info: 'Apply transform to right stereo channel only' },
-  { label: 'off', type: 'method', detail: '(time, fn)', info: 'Layer time-shifted transformed copy' },
-  { label: 'superimpose', type: 'method', detail: '(fn)', info: 'Layer transformed copy on top' },
-  { label: 'sometimes', type: 'method', detail: '(fn)', info: 'Apply transform 50% of the time' },
-  { label: 'sometimesBy', type: 'method', detail: '(prob, fn)', info: 'Apply transform with probability 0..1' },
-  { label: 'often', type: 'method', detail: '(fn)', info: 'Apply transform 75% of the time' },
-  { label: 'rarely', type: 'method', detail: '(fn)', info: 'Apply transform 25% of the time' },
-  { label: 'every', type: 'method', detail: '(n, fn)', info: 'Apply transform every N cycles' },
-  { label: 'degrade', type: 'method', detail: '()', info: 'Randomly drop 50% of events' },
-  { label: 'degradeBy', type: 'method', detail: '(prob)', info: 'Randomly drop events with probability' },
-  { label: 'add', type: 'method', detail: '(pat)', info: 'Add values/degrees to pattern' },
-  { label: 'sub', type: 'method', detail: '(pat)', info: 'Subtract values from pattern' },
-  { label: 'mul', type: 'method', detail: '(pat)', info: 'Multiply pattern values' },
-  { label: 'range', type: 'method', detail: '(min, max)', info: 'Map continuous signal (0..1) to [min, max]' },
-  { label: 'segment', type: 'method', detail: '(n)', info: 'Sample continuous signal n times per cycle' },
-  { label: 'inhabit', type: 'method', detail: '(dict)', info: 'Replace tokens with patterns from dictionary' },
-  { label: 'pick', type: 'method', detail: '(dict)', info: 'Select from pattern dictionary' },
-  { label: 'seed', type: 'method', detail: '(n)', info: 'Deterministic random seed for this voice' },
+const FALLBACK_GLOBALS = [
+  's', 'sound', 'note', 'n', 'stack', 'cat', 'seq', 'arrange', 'setcpm', 'setcps',
+  'samples', 'sine', 'cosine', 'saw', 'tri', 'square', 'perlin', 'rand', 'irand',
+  'choose', 'wchoose', 'silence', 'slider', 'all', 'each',
 ];
 
-const STRUDEL_GLOBALS = [
-  { label: 's', type: 'function', detail: '("bd sd")', info: 'Play sample or synth pattern' },
-  { label: 'sound', type: 'function', detail: '("bd sd")', info: 'Play sample or synth pattern' },
-  { label: 'note', type: 'function', detail: '("c3 e3 g3")', info: 'Create note pattern' },
-  { label: 'n', type: 'function', detail: '("0 2 4 7")', info: 'Create number / scale-degree pattern' },
-  { label: 'stack', type: 'function', detail: '(p1, p2, ...)', info: 'Play patterns simultaneously' },
-  { label: 'cat', type: 'function', detail: '(p1, p2, ...)', info: 'Alternate patterns one per cycle' },
-  { label: 'seq', type: 'function', detail: '(p1, p2, ...)', info: 'Play patterns in sequence within one cycle' },
-  { label: 'arrange', type: 'function', detail: '([bars, pat], ...)', info: 'Multi-section song arrangement' },
-  { label: 'setcpm', type: 'function', detail: '(bpm / 4)', info: 'Set tempo in cycles per minute' },
-  { label: 'setcps', type: 'function', detail: '(cps)', info: 'Set tempo in cycles per second' },
-  { label: 'samples', type: 'function', detail: '("github:...")', info: 'Load sample library' },
-  { label: 'sine', type: 'variable', detail: 'signal', info: 'Smooth sine wave LFO (0..1)' },
-  { label: 'cosine', type: 'variable', detail: 'signal', info: 'Cosine wave LFO (0..1)' },
-  { label: 'saw', type: 'variable', detail: 'signal', info: 'Sawtooth ramp LFO (0..1)' },
-  { label: 'tri', type: 'variable', detail: 'signal', info: 'Triangle wave LFO (0..1)' },
-  { label: 'square', type: 'variable', detail: 'signal', info: 'Square wave LFO (0 or 1)' },
-  { label: 'perlin', type: 'variable', detail: 'signal', info: 'Smooth organic Perlin noise LFO (0..1)' },
-  { label: 'rand', type: 'variable', detail: 'signal', info: 'Random signal (0..1)' },
-  { label: 'irand', type: 'function', detail: '(n)', info: 'Random integer 0..n-1' },
-  { label: 'choose', type: 'function', detail: '(a, b, ...)', info: 'Choose randomly each event' },
-  { label: 'wchoose', type: 'function', detail: '([a, w], ...)', info: 'Weighted random choice' },
-  { label: 'silence', type: 'variable', detail: 'pattern', info: 'Empty silent pattern' },
-  { label: 'slider', type: 'function', detail: '(val, min, max, step)', info: 'Interactive slider value' },
-  { label: 'all', type: 'function', detail: '(x => ...)', info: 'Transform all active voices together' },
-  { label: 'each', type: 'function', detail: '(x => ...)', info: 'Transform each voice individually' },
-];
+let cachedMethodOptions = [];
+let cachedGlobalOptions = [];
+
+function buildOptionFromDoc(name, type, boost = 0) {
+  const doc = lookupDoc(name);
+  const sigParams = (doc?.params || []).map((p) => p.name).join(', ');
+  const detail = doc?.params?.length
+    ? `(${sigParams})`
+    : doc?.canonical
+      ? `→ ${doc.canonical}`
+      : '';
+  return {
+    label: name,
+    type,
+    detail,
+    boost,
+    info: doc ? () => renderDocCardDOM(doc) : undefined,
+  };
+}
+
+function rebuildDocCompletionCaches() {
+  const allDocNames = new Set([
+    ...PRIORITY_METHODS,
+    ...Object.keys(strudelDocs.docs || {}),
+    ...Object.keys(strudelDocs.aliases || {}),
+  ]);
+
+  cachedMethodOptions = [];
+  for (const name of allDocNames) {
+    const boost = PRIORITY_METHODS.has(name) ? 2 : 0;
+    cachedMethodOptions.push(buildOptionFromDoc(name, 'method', boost));
+  }
+
+  const globalSet = new Set([
+    ...FALLBACK_GLOBALS,
+    ...Object.keys(strudelDocs.docs || {}),
+  ]);
+  cachedGlobalOptions = [];
+  for (const name of globalSet) {
+    const boost = FALLBACK_GLOBALS.includes(name) ? 2 : 0;
+    const isSignal = ['sine', 'cosine', 'saw', 'tri', 'square', 'perlin', 'rand', 'silence'].includes(name);
+    cachedGlobalOptions.push(buildOptionFromDoc(name, isSignal ? 'variable' : 'function', boost));
+  }
+}
+
+rebuildDocCompletionCaches();
 
 const SOUND_COMPLETIONS = [
-  // Synths
   ...['supersaw', 'sawtooth', 'square', 'triangle', 'sine', 'pulse', 'piano', 'pink', 'white', 'brown', 'crackle'].map((s) => ({
     label: s, type: 'constant', detail: 'synth',
   })),
-  // Drums
   ...['bd', 'sd', 'cp', 'hh', 'oh', 'cr', 'rd', 'rim', 'lt', 'mt', 'ht', 'cb', 'perc', 'misc'].map((s) => ({
     label: s, type: 'constant', detail: 'drum',
   })),
-  // Popular GM Soundfonts
   ...[
     'gm_synth_bass_1', 'gm_synth_bass_2', 'gm_lead_1_square', 'gm_lead_2_sawtooth',
     'gm_synth_brass_1', 'gm_synth_brass_2', 'gm_synth_strings_1', 'gm_pad_poly',
@@ -214,7 +337,7 @@ function makeStrudelCompletionSource(getFileSymbols) {
     // 3. Inside .s("...") / .sound("...") / s("...") / sound("...")
     const soundMatch = before.match(/(?:\.|^|[\s(])(?:s|sound)\s*\(\s*["'`][^"'`]*?(\w*)$/);
     if (soundMatch) {
-      const repoOpts = repoSampleNames.map((n) => ({ label: n, type: 'constant', detail: 'repo sample' }));
+      const repoOpts = repoSampleNames.map((n) => ({ label: n, type: 'constant', detail: 'repo sample', boost: 3 }));
       return {
         from: context.pos - soundMatch[1].length,
         options: [...repoOpts, ...SOUND_COMPLETIONS],
@@ -226,11 +349,11 @@ function makeStrudelCompletionSource(getFileSymbols) {
     if (dotMatch) {
       return {
         from: context.pos - dotMatch[1].length,
-        options: STRUDEL_METHODS,
+        options: cachedMethodOptions,
       };
     }
 
-    // 5. Bare word: Strudel globals + current file const/let definitions
+    // 5. Bare word: current file const/let definitions + Strudel globals
     const word = context.matchBefore(/[a-zA-Z_$][\w$]*/);
     if (!word && !context.explicit) return null;
     if (word && word.from === word.to && !context.explicit) return null;
@@ -239,12 +362,42 @@ function makeStrudelCompletionSource(getFileSymbols) {
       label: name,
       type: 'variable',
       detail: 'song var',
+      boost: 4,
     }));
     return {
       from: word ? word.from : context.pos,
-      options: [...fileSyms, ...STRUDEL_GLOBALS],
+      options: [...fileSyms, ...cachedGlobalOptions],
     };
   };
+}
+
+// ---------- Hover Documentation Tooltip (like strudel.cc!) ----------
+
+function createStrudelHoverExtension(hoverTooltip) {
+  return hoverTooltip(
+    (view, pos) => {
+      const { from, to, text } = view.state.doc.lineAt(pos);
+      let start = pos;
+      let end = pos;
+      while (start > from && /[a-zA-Z0-9_$]/.test(text[start - from - 1])) start--;
+      while (end < to && /[a-zA-Z0-9_$]/.test(text[end - from])) end++;
+      if (start === end) return null;
+
+      const word = text.slice(start - from, end - from);
+      const doc = lookupDoc(word);
+      if (!doc) return null;
+
+      return {
+        pos: start,
+        end,
+        above: true,
+        create() {
+          return { dom: renderDocCardDOM(doc) };
+        },
+      };
+    },
+    { hoverTime: 320 },
+  );
 }
 
 // ---------- Quick Variation / FX Snippets ----------
@@ -272,8 +425,11 @@ export function createStrudelEditor(container, {
   onScrubApply,
   getFileSymbols,
 } = {}) {
+  loadStrudelDocs();
+
   let currentValue = value;
   let cmView = null;
+  let vimCompartment = null;
   let fallbackTa = null;
   let destroyed = false;
   let suppressChange = false;
@@ -335,8 +491,14 @@ export function createStrudelEditor(container, {
       if (cmView) cmView.focus();
       else if (fallbackTa) fallbackTa.focus();
     },
+    _applyVim(ext) {
+      if (cmView && vimCompartment) {
+        cmView.dispatch({ effects: vimCompartment.reconfigure(ext) });
+      }
+    },
     destroy() {
       destroyed = true;
+      activeEditors.delete(handle);
       if (cmView) {
         cmView._scrubCleanup?.();
         cmView.destroy();
@@ -349,157 +511,193 @@ export function createStrudelEditor(container, {
     },
   };
 
+  activeEditors.add(handle);
+
   // Upgrade to CodeMirror 6 asynchronously
-  loadCodeMirror().then((cm) => {
-    if (destroyed || !cm) return;
-    const {
-      stateMod: { EditorState },
-      viewMod: { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection },
-      cmdMod: { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment },
-      langMod: { HighlightStyle, syntaxHighlighting, bracketMatching, indentOnInput },
-      acMod: { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap },
-      jsMod: { javascript },
-      hlMod: { tags },
-    } = cm;
+  Promise.all([loadCodeMirror(), vimEnabled ? loadVimExtension() : Promise.resolve(null)]).then(
+    ([cm, vimMod]) => {
+      if (destroyed || !cm) return;
+      const {
+        stateMod: { EditorState, Compartment, Prec },
+        viewMod: { EditorView, keymap, lineNumbers, highlightActiveLine, drawSelection, hoverTooltip },
+        cmdMod: { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment },
+        langMod: { HighlightStyle, syntaxHighlighting, bracketMatching, indentOnInput },
+        acMod: { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap },
+        jsMod: { javascript },
+        hlMod: { tags },
+      } = cm;
 
-    const studioHighlight = HighlightStyle.define([
-      { tag: tags.keyword, color: '#c4b5fd', fontWeight: '600' },
-      { tag: [tags.string, tags.special(tags.string)], color: '#fcd34d' },
-      { tag: tags.number, color: '#38bdf8', fontWeight: '600' },
-      { tag: [tags.bool, tags.null], color: '#fb923c' },
-      { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#6ee7b7' },
-      { tag: tags.propertyName, color: '#93c5fd' },
-      { tag: tags.variableName, color: '#e2ecf8' },
-      { tag: tags.comment, color: '#64748b', fontStyle: 'italic' },
-      { tag: tags.operator, color: '#94a3b8' },
-      { tag: tags.punctuation, color: '#7c8ea8' },
-    ]);
+      vimCompartment = new Compartment();
+      const initialVimExt = vimEnabled && vimMod?.vim ? [vimMod.vim()] : [];
 
-    const studioTheme = EditorView.theme(
-      {
-        '&': {
-          height: '100%',
-          backgroundColor: '#090c11',
-          color: '#e2ecf8',
-          fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace",
-          fontSize: '12.5px',
-        },
-        '.cm-scroller': {
-          overflow: 'auto',
-          lineHeight: '1.52',
-          fontFamily: 'inherit',
-        },
-        '.cm-content': {
-          padding: '6px 0',
-          caretColor: '#38bdf8',
-        },
-        '.cm-gutters': {
-          backgroundColor: '#0d1119',
-          color: '#4f5f7a',
-          borderRight: '1px solid #1f293b',
-          minWidth: '34px',
-        },
-        '.cm-activeLineGutter': {
-          backgroundColor: '#151d2d',
-          color: '#94a3b8',
-        },
-        '.cm-activeLine': {
-          backgroundColor: 'rgba(56, 189, 248, 0.06)',
-        },
-        '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-          backgroundColor: 'rgba(56, 189, 248, 0.24) !important',
-        },
-        '.cm-matchingBracket': {
-          backgroundColor: 'rgba(56, 189, 248, 0.22)',
-          outline: '1px solid rgba(56, 189, 248, 0.6)',
-        },
-        '.cm-tooltip': {
-          backgroundColor: '#141b28',
-          border: '1px solid #334155',
-          borderRadius: '6px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
-          color: '#e2ecf8',
-          fontSize: '12px',
-        },
-        '.cm-tooltip-autocomplete ul li': {
-          padding: '3px 8px',
-        },
-        '.cm-tooltip-autocomplete ul li[aria-selected]': {
-          backgroundColor: 'rgba(56, 189, 248, 0.22)',
-          color: '#f8fafc',
-        },
-        '.cm-completionDetail': {
-          color: '#7dd3fc',
-          fontStyle: 'normal',
-          marginLeft: '8px',
-          opacity: '0.85',
-        },
-        '.cm-completionInfo': {
-          backgroundColor: '#0f1622',
-          color: '#cbd5e1',
-          padding: '6px 10px',
-          fontSize: '11.5px',
-          borderLeft: '1px solid #273247',
-        },
-      },
-      { dark: true },
-    );
+      const studioHighlight = HighlightStyle.define([
+        { tag: tags.keyword, color: '#c4b5fd', fontWeight: '600' },
+        { tag: [tags.string, tags.special(tags.string)], color: '#fcd34d' },
+        { tag: tags.number, color: '#38bdf8', fontWeight: '600' },
+        { tag: [tags.bool, tags.null], color: '#fb923c' },
+        { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#6ee7b7' },
+        { tag: tags.propertyName, color: '#93c5fd' },
+        { tag: tags.variableName, color: '#e2ecf8' },
+        { tag: tags.comment, color: '#64748b', fontStyle: 'italic' },
+        { tag: tags.operator, color: '#94a3b8' },
+        { tag: tags.punctuation, color: '#7c8ea8' },
+      ]);
 
-    // Preserve any edits typed while CM6 was loading
-    const latestDoc = fallbackTa ? fallbackTa.value : currentValue;
-    if (fallbackTa) {
-      fallbackTa.remove();
-      fallbackTa = null;
-    }
-
-    const customKeys = keymap.of([
-      {
-        key: 'Mod-Enter',
-        run: () => {
-          onApply?.();
-          return true;
+      const studioTheme = EditorView.theme(
+        {
+          '&': {
+            height: '100%',
+            backgroundColor: '#090c11',
+            color: '#e2ecf8',
+            fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace",
+            fontSize: '12.5px',
+          },
+          '.cm-scroller': {
+            overflow: 'auto',
+            lineHeight: '1.52',
+            fontFamily: 'inherit',
+          },
+          '.cm-content': {
+            padding: '6px 0',
+            caretColor: '#38bdf8',
+          },
+          '.cm-gutters': {
+            backgroundColor: '#0d1119',
+            color: '#4f5f7a',
+            borderRight: '1px solid #1f293b',
+            minWidth: '34px',
+          },
+          '.cm-activeLineGutter': {
+            backgroundColor: '#151d2d',
+            color: '#94a3b8',
+          },
+          '.cm-activeLine': {
+            backgroundColor: 'rgba(56, 189, 248, 0.06)',
+          },
+          '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
+            backgroundColor: 'rgba(56, 189, 248, 0.24) !important',
+          },
+          '.cm-matchingBracket': {
+            backgroundColor: 'rgba(56, 189, 248, 0.22)',
+            outline: '1px solid rgba(56, 189, 248, 0.6)',
+          },
+          '.cm-tooltip': {
+            backgroundColor: '#131a27',
+            border: '1px solid #334155',
+            borderRadius: '7px',
+            boxShadow: '0 10px 28px rgba(0,0,0,0.6)',
+            color: '#e2ecf8',
+            fontSize: '12px',
+          },
+          '.cm-tooltip-autocomplete ul li': {
+            padding: '3px 8px',
+          },
+          '.cm-tooltip-autocomplete ul li[aria-selected]': {
+            backgroundColor: 'rgba(56, 189, 248, 0.22)',
+            color: '#f8fafc',
+          },
+          '.cm-completionDetail': {
+            color: '#7dd3fc',
+            fontStyle: 'normal',
+            marginLeft: '8px',
+            opacity: '0.85',
+          },
+          '.cm-completionInfo': {
+            backgroundColor: '#0f1622',
+            color: '#cbd5e1',
+            padding: '0',
+            borderLeft: '1px solid #273247',
+            maxWidth: '380px',
+            maxHeight: '260px',
+            overflowY: 'auto',
+          },
+          '.cm-vim-panel': {
+            backgroundColor: '#111827',
+            color: '#fcd34d',
+            borderTop: '1px solid #273247',
+            padding: '2px 8px',
+            fontFamily: 'inherit',
+            fontSize: '11.5px',
+          },
+          '.cm-vim-panel input': {
+            color: '#f8fafc',
+            fontFamily: 'inherit',
+          },
+          '.cm-fat-cursor': {
+            background: 'rgba(56, 189, 248, 0.65) !important',
+            color: '#090c11 !important',
+          },
+          '&:not(.cm-focused) .cm-fat-cursor': {
+            outline: '1px solid rgba(56, 189, 248, 0.55) !important',
+            background: 'transparent !important',
+          },
         },
-      },
-      {
-        key: 'Mod-/',
-        run: toggleComment,
-      },
-    ]);
+        { dark: true },
+      );
 
-    const cmState = EditorState.create({
-      doc: latestDoc,
-      extensions: [
-        lineNumbers({ formatNumber: (n) => String(n + startLine - 1) }),
-        highlightActiveLine(),
-        drawSelection(),
-        history(),
-        bracketMatching(),
-        closeBrackets(),
-        indentOnInput(),
-        javascript(),
-        syntaxHighlighting(studioHighlight),
-        studioTheme,
-        autocompletion({
-          override: [makeStrudelCompletionSource(getFileSymbols)],
-          activateOnTyping: true,
-          maxRenderedOptions: 20,
-        }),
-        customKeys,
-        keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged && !suppressChange) {
-            currentValue = update.state.doc.toString();
-            onChange?.(currentValue);
-          }
-        }),
-      ],
-    });
+      // Preserve any edits typed while CM6 was loading
+      const latestDoc = fallbackTa ? fallbackTa.value : currentValue;
+      if (fallbackTa) {
+        fallbackTa.remove();
+        fallbackTa = null;
+      }
 
-    cmView = new EditorView({ state: cmState, parent: container });
+      // Highest-priority hotkeys so Ctrl+Enter works even inside Vim Normal mode!
+      const hotSwapKeys = Prec.highest(
+        keymap.of([
+          {
+            key: 'Mod-Enter',
+            run: () => {
+              onApply?.();
+              return true;
+            },
+          },
+        ]),
+      );
 
-    // Alt + Horizontal Drag number scrubbing inside CodeMirror 6!
-    attachCMAltNumberScrub(cmView, onScrubApply || onApply);
-  });
+      const customKeys = keymap.of([
+        {
+          key: 'Mod-/',
+          run: toggleComment,
+        },
+      ]);
+
+      const cmState = EditorState.create({
+        doc: latestDoc,
+        extensions: [
+          hotSwapKeys,
+          vimCompartment.of(initialVimExt),
+          lineNumbers({ formatNumber: (n) => String(n + startLine - 1) }),
+          highlightActiveLine(),
+          drawSelection(),
+          history(),
+          bracketMatching(),
+          closeBrackets(),
+          indentOnInput(),
+          javascript(),
+          syntaxHighlighting(studioHighlight),
+          studioTheme,
+          createStrudelHoverExtension(hoverTooltip),
+          autocompletion({
+            override: [makeStrudelCompletionSource(getFileSymbols)],
+            activateOnTyping: true,
+            maxRenderedOptions: 24,
+          }),
+          customKeys,
+          keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged && !suppressChange) {
+              currentValue = update.state.doc.toString();
+              onChange?.(currentValue);
+            }
+          }),
+        ],
+      });
+
+      cmView = new EditorView({ state: cmState, parent: container });
+      attachCMAltNumberScrub(cmView, onScrubApply || onApply);
+    },
+  );
 
   return handle;
 }
