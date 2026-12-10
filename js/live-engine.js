@@ -163,26 +163,29 @@ export function applyLiveOverridesToValue(rawVal, voiceOv, master) {
     v.gain = Math.max(0, baseGain * totalGainMul);
   }
 
-  // Per-voice LPF / HPF overrides
+  // Per-voice LPF / HPF overrides (Strudel/superdough uses `cutoff` and `hcutoff`!)
   if (voiceOv.lpf != null) {
-    v.lpf = voiceOv.lpf;
-    delete v.cutoff;
+    v.cutoff = voiceOv.lpf;
+    delete v.lpf;
   }
   if (voiceOv.hpf != null) {
-    v.hpf = voiceOv.hpf;
+    v.hcutoff = voiceOv.hpf;
+    delete v.hpf;
   }
 
-  // Master bipolar DJ filter (-1 = full LPF down to 120Hz, 0 = off, +1 = full HPF up to 6kHz)
+  // Master bipolar DJ filter (-1 = full LPF down to 120Hz, 0 = off, +1 = full HPF up to 6.5kHz)
   const dj = master.djFilter || 0;
   if (dj < -0.02) {
     // Exponential sweep from 18000Hz down to 120Hz
     const t = 1 + dj; // 1 -> 0
-    const cutoff = Math.round(120 * Math.pow(18000 / 120, t));
-    v.lpf = typeof v.lpf === 'number' ? Math.min(v.lpf, cutoff) : cutoff;
+    const cut = Math.round(120 * Math.pow(18000 / 120, t));
+    v.cutoff = typeof v.cutoff === 'number' ? Math.min(v.cutoff, cut) : cut;
+    delete v.lpf;
   } else if (dj > 0.02) {
     // Exponential sweep from 40Hz up to 6500Hz
-    const cutoff = Math.round(40 * Math.pow(6500 / 40, dj));
-    v.hpf = typeof v.hpf === 'number' ? Math.max(v.hpf, cutoff) : cutoff;
+    const cut = Math.round(40 * Math.pow(6500 / 40, dj));
+    v.hcutoff = typeof v.hcutoff === 'number' ? Math.max(v.hcutoff, cut) : cut;
+    delete v.hpf;
   }
 
   // Room & Delay
@@ -248,8 +251,10 @@ export function analyzeVoicePattern(pattern, bars) {
       const val = h.value || {};
       const s = val.s ?? val.sound ?? '';
       const n = val.note ?? val.n ?? '';
-      const lpf = typeof val.lpf === 'number' ? Math.round(val.lpf / 150) : '';
-      const hpf = typeof val.hpf === 'number' ? Math.round(val.hpf / 80) : '';
+      const lpfVal = val.cutoff ?? val.lpf;
+      const hpfVal = val.hcutoff ?? val.hpf;
+      const lpf = typeof lpfVal === 'number' ? Math.round(lpfVal / 150) : '';
+      const hpf = typeof hpfVal === 'number' ? Math.round(hpfVal / 80) : '';
       parts.push(`${pos}:${s}:${n}:${lpf}:${hpf}`);
     }
     const sig = parts.join('|');
@@ -1135,7 +1140,8 @@ export class StrudelLiveEngine {
             const val = h.value || {};
             const s = val.s ?? val.sound ?? '';
             const n = val.note ?? val.n ?? '';
-            const lpf = typeof val.lpf === 'number' ? Math.round(val.lpf / 150) : '';
+            const lpfVal = val.cutoff ?? val.lpf;
+            const lpf = typeof lpfVal === 'number' ? Math.round(lpfVal / 150) : '';
             parts.push(`${pos}:${s}:${n}:${lpf}`);
           }
           const sig = parts.join('|');

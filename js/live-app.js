@@ -60,6 +60,7 @@ const el = {
   evolutionSummary: document.getElementById('evolutionSummary'),
   rulerWrap: document.getElementById('rulerWrap'),
   rulerCanvas: document.getElementById('rulerCanvas'),
+  mixerResizer: document.getElementById('mixerResizer'),
   voiceList: document.getElementById('voiceList'),
 
   inspector: document.getElementById('inspector'),
@@ -1283,6 +1284,41 @@ function bindEvents() {
     const collapsed = el.inspector.classList.toggle('collapsed');
     el.toggleInspectorBtn.textContent = collapsed ? '▴' : '▾';
     requestAnimationFrame(() => drawAllTimelines());
+  });
+
+  // Vertical mixer / timeline split resize drag
+  const setMixerWidth = (px) => {
+    const maxW = Math.max(360, Math.min(860, window.innerWidth - 200));
+    const clamped = Math.max(320, Math.min(maxW, Math.round(px)));
+    document.documentElement.style.setProperty('--mixer-width', `${clamped}px`);
+    try { localStorage.setItem('strudel-live-mixer-width', String(clamped)); } catch {}
+    drawAllTimelines();
+  };
+  try {
+    const savedW = parseInt(localStorage.getItem('strudel-live-mixer-width') || '', 10);
+    if (Number.isFinite(savedW) && savedW >= 320) {
+      document.documentElement.style.setProperty('--mixer-width', `${savedW}px`);
+    }
+  } catch {}
+
+  let resizingMixer = false;
+  el.mixerResizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    resizingMixer = true;
+    el.mixerResizer.classList.add('dragging');
+    document.body.style.cursor = 'ew-resize';
+  });
+  el.mixerResizer.addEventListener('dblclick', () => setMixerWidth(530));
+  window.addEventListener('mousemove', (e) => {
+    if (!resizingMixer) return;
+    setMixerWidth(e.clientX);
+  });
+  window.addEventListener('mouseup', () => {
+    if (resizingMixer) {
+      resizingMixer = false;
+      el.mixerResizer.classList.remove('dragging');
+      document.body.style.cursor = '';
+    }
   });
 
   // Inspector vertical resize drag

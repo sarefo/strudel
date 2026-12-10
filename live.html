@@ -67,44 +67,49 @@
       </div>
     </header>
 
-    <!-- ========== ARRANGEMENT RULER & LOOP BAR ========== -->
-    <section class="ruler-bar">
-      <div class="ruler-controls">
-        <div class="ruler-control-row">
-          <span class="section-label">TRACKS (<span id="voiceCount">0</span>)</span>
-          <label class="inline-field compact" title="Arrangement overview length in bars">
-            <span>View</span>
-            <select id="horizonSelect">
-              <option value="16">16 bars</option>
-              <option value="32">32 bars</option>
-              <option value="64" selected>64 bars</option>
-              <option value="128">128 bars</option>
-            </select>
-          </label>
-          <button id="loopToggleBtn" class="btn btn-toggle" title="Toggle loop range">⟳ Loop</button>
-          <input id="loopStartInput" class="bar-input" type="number" min="0" max="256" value="0" title="Loop start bar" />
-          <span class="dash">–</span>
-          <input id="loopEndInput" class="bar-input" type="number" min="1" max="256" value="16" title="Loop end bar" />
-          <button id="loopShiftBack" class="btn btn-mini" title="Shift loop back">◀</button>
-          <button id="loopShiftFwd" class="btn btn-mini" title="Shift loop forward">▶</button>
-          <button id="deepScanBtn" class="btn btn-mini" title="Scan every bar of every track to highlight repeating vs. evolving bars">🔍 Novelty</button>
-        </div>
-        <div class="evolution-summary" id="evolutionSummary" title="Summary of track arrangement across the song">
-          Click any bar to jump • Drag bar ruler to loop
-        </div>
-      </div>
+    <!-- ========== MAIN WORKSPACE (RULER + MIXER WITH MOVABLE VERTICAL SPLIT) ========== -->
+    <div class="workspace-main" id="workspaceMain">
+      <div class="mixer-resizer" id="mixerResizer" title="Drag to resize mixer / timeline split (double-click to reset)"></div>
 
-      <div class="ruler-timeline-wrap" id="rulerWrap" title="Click to jump bar • Drag to set loop range">
-        <canvas id="rulerCanvas" class="ruler-canvas"></canvas>
-      </div>
-    </section>
+      <!-- ARRANGEMENT RULER & LOOP BAR -->
+      <section class="ruler-bar">
+        <div class="ruler-controls">
+          <div class="ruler-control-row">
+            <span class="section-label">TRACKS (<span id="voiceCount">0</span>)</span>
+            <label class="inline-field compact" title="Arrangement overview length in bars">
+              <span>View</span>
+              <select id="horizonSelect">
+                <option value="16">16 bars</option>
+                <option value="32">32 bars</option>
+                <option value="64" selected>64 bars</option>
+                <option value="128">128 bars</option>
+              </select>
+            </label>
+            <button id="loopToggleBtn" class="btn btn-toggle" title="Toggle loop range">⟳ Loop</button>
+            <input id="loopStartInput" class="bar-input" type="number" min="0" max="256" value="0" title="Loop start bar" />
+            <span class="dash">–</span>
+            <input id="loopEndInput" class="bar-input" type="number" min="1" max="256" value="16" title="Loop end bar" />
+            <button id="loopShiftBack" class="btn btn-mini" title="Shift loop back">◀</button>
+            <button id="loopShiftFwd" class="btn btn-mini" title="Shift loop forward">▶</button>
+            <button id="deepScanBtn" class="btn btn-mini" title="Scan every bar of every track to highlight repeating vs. evolving bars">🔍 Novelty</button>
+          </div>
+          <div class="evolution-summary" id="evolutionSummary" title="Summary of track arrangement across the song">
+            Click any bar to jump • Drag bar ruler to loop
+          </div>
+        </div>
 
-    <!-- ========== MAIN VOICE MIXER + ARRANGEMENT GRID ========== -->
-    <main class="mixer-area" id="mixerArea">
-      <div id="voiceList" class="voice-list">
-        <div class="empty-state">Select a track to load its voices and arrangement map.</div>
-      </div>
-    </main>
+        <div class="ruler-timeline-wrap" id="rulerWrap" title="Click to jump bar • Drag to set loop range">
+          <canvas id="rulerCanvas" class="ruler-canvas"></canvas>
+        </div>
+      </section>
+
+      <!-- MAIN VOICE MIXER + ARRANGEMENT GRID -->
+      <main class="mixer-area" id="mixerArea">
+        <div id="voiceList" class="voice-list">
+          <div class="empty-state">Select a track to load its voices and arrangement map.</div>
+        </div>
+      </main>
+    </div>
 
     <!-- ========== COLLAPSIBLE FOCUSED CODE INSPECTOR ========== -->
     <section class="inspector" id="inspector">
