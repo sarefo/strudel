@@ -50,9 +50,13 @@ async function renderTable(stage, files) {
             const encoded = btoa(unescape(encodeURIComponent(content)));
             const strudelUrl = `https://strudel.cc/#${encoded}`;
             
+            const liveUrl = `live.html?file=${encodeURIComponent(file.path)}`;
             const row = document.createElement('tr');
             row.innerHTML = `
-                <td><a href="${strudelUrl}" target="_blank" class="file-link">${file.title}</a></td>
+                <td>
+                    <a href="${liveUrl}" class="studio-badge" title="Open in Live Studio">🎛️ Live</a>
+                    <a href="${strudelUrl}" target="_blank" class="file-link">${file.title}</a>
+                </td>
                 <td>${file.version || '-'}</td>
                 <td>${file.author}</td>
                 <td>${file.modified}</td>

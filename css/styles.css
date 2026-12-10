@@ -97,6 +97,25 @@ h1 {
     text-decoration: underline;
 }
 
+.studio-badge {
+    display: inline-block;
+    margin-right: 8px;
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: bold;
+    color: #0b5ed7;
+    background-color: #e7f1ff;
+    border: 1px solid #b6d4fe;
+    border-radius: 4px;
+    text-decoration: none;
+    vertical-align: middle;
+}
+
+.studio-badge:hover {
+    background-color: #cfe2ff;
+    text-decoration: none;
+}
+
 .loading {
     color: #666;
     font-style: italic;

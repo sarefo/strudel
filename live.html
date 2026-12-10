@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Strudel Live Studio</title>
+  <link rel="stylesheet" href="css/live.css" />
+  <!-- Load @strudel/web browser bundle from unpkg with jsDelivr fallback -->
+  <script src="https://unpkg.com/@strudel/web@1.2.6"></script>
+  <script>
+    if (typeof window.initStrudel !== 'function') {
+      document.write('<script src="https://cdn.jsdelivr.net/npm/@strudel/web@1.2.6"><\/script>');
+    }
+  </script>
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- ========== TOP TRANSPORT & MASTER DECK ========== -->
+    <header class="topbar">
+      <div class="topbar-group brand-group">
+        <a href="index.html" class="back-link" title="Back to repository">← Files</a>
+        <span class="brand-title">Live Studio</span>
+        <select id="trackSelect" class="track-select" aria-label="Select track">
+          <option value="">Loading tracks…</option>
+        </select>
+      </div>
+
+      <div class="topbar-group transport-group">
+        <button id="playBtn" class="btn btn-play" title="Play / Pause (Space)">▶ Play</button>
+        <button id="stopBtn" class="btn btn-icon" title="Stop & rewind">⏹</button>
+        <div class="bar-readout" title="Current bar.beat">
+          <span class="readout-label">BAR</span>
+          <span id="barCounter" class="readout-value">00.1</span>
+        </div>
+        <button id="skipBackBtn" class="btn btn-mini" title="Jump back 8 bars">−8</button>
+        <button id="skipFwdBtn" class="btn btn-mini" title="Jump forward 8 bars">+8</button>
+      </div>
+
+      <div class="topbar-group tempo-group">
+        <label class="inline-field" title="Tempo in BPM (assuming 4 beats/cycle)">
+          <span>BPM</span>
+          <input id="bpmInput" type="number" min="20" max="300" step="1" value="128" />
+        </label>
+        <button id="seedLockBtn" class="btn btn-toggle active" title="Lock random seed across re-evaluations">🔒 Seed</button>
+        <button id="seedRollBtn" class="btn btn-mini" title="Roll a new random seed & re-evaluate">🎲</button>
+      </div>
+
+      <div class="topbar-group master-group">
+        <label class="slider-pill" title="Master DJ Filter (Left = LPF, Center = Off, Right = HPF — double-click to reset)">
+          <span class="pill-label">DJ Filter</span>
+          <input id="masterFilter" type="range" min="-1" max="1" step="0.01" value="0" />
+          <span id="masterFilterVal" class="pill-val">OFF</span>
+        </label>
+        <label class="slider-pill" title="Master Gain Trim (double-click to reset)">
+          <span class="pill-label">Master</span>
+          <input id="masterGain" type="range" min="0" max="1.6" step="0.02" value="1" />
+          <span id="masterGainVal" class="pill-val">100%</span>
+        </label>
+      </div>
+
+      <div class="topbar-group action-group">
+        <button id="bakeAllBtn" class="btn btn-accent" title="Bake all active voice tweaks into the .strudel code">Bake All</button>
+        <button id="resetAllBtn" class="btn btn-subtle" title="Reset all live overrides back to code defaults">Reset</button>
+        <button id="saveBtn" class="btn btn-subtle" title="Save or download .strudel file">Save</button>
+        <button id="copyBtn" class="btn btn-subtle" title="Copy current code to clipboard">Copy</button>
+        <button id="openStrudelBtn" class="btn btn-subtle" title="Open current code in strudel.cc">strudel.cc ↗</button>
+      </div>
+    </header>
+
+    <!-- ========== ARRANGEMENT RULER & LOOP BAR ========== -->
+    <section class="ruler-bar">
+      <div class="ruler-controls">
+        <div class="ruler-control-row">
+          <span class="section-label">VOICES (<span id="voiceCount">0</span>)</span>
+          <label class="inline-field compact" title="Arrangement overview length in bars">
+            <span>View</span>
+            <select id="horizonSelect">
+              <option value="16">16 bars</option>
+              <option value="32">32 bars</option>
+              <option value="64" selected>64 bars</option>
+              <option value="128">128 bars</option>
+            </select>
+          </label>
+          <button id="loopToggleBtn" class="btn btn-toggle" title="Toggle loop range">⟳ Loop</button>
+          <input id="loopStartInput" class="bar-input" type="number" min="0" max="256" value="0" title="Loop start bar" />
+          <span class="dash">–</span>
+          <input id="loopEndInput" class="bar-input" type="number" min="1" max="256" value="16" title="Loop end bar" />
+          <button id="loopShiftBack" class="btn btn-mini" title="Shift loop back">◀</button>
+          <button id="loopShiftFwd" class="btn btn-mini" title="Shift loop forward">▶</button>
+        </div>
+        <div class="evolution-summary" id="evolutionSummary" title="Measures how much voices change from bar to bar across the arrangement">
+          Evolution: ready
+        </div>
+      </div>
+
+      <div class="ruler-timeline-wrap" id="rulerWrap" title="Click to jump bar • Drag to set loop range">
+        <canvas id="rulerCanvas" class="ruler-canvas"></canvas>
+      </div>
+    </section>
+
+    <!-- ========== MAIN VOICE MIXER + ARRANGEMENT GRID ========== -->
+    <main class="mixer-area" id="mixerArea">
+      <div id="voiceList" class="voice-list">
+        <div class="empty-state">Select a track to load its voices and arrangement map.</div>
+      </div>
+    </main>
+
+    <!-- ========== COLLAPSIBLE FOCUSED CODE INSPECTOR ========== -->
+    <section class="inspector" id="inspector">
+      <div class="inspector-resizer" id="inspectorResizer" title="Drag to resize code inspector"></div>
+
+      <div class="inspector-header">
+        <div class="inspector-tabs">
+          <button id="tabFocused" class="tab-btn active">Focused Voice</button>
+          <button id="tabFull" class="tab-btn">Full File</button>
+          <button id="toggleInspectorBtn" class="btn btn-mini" title="Collapse / expand code inspector">▾</button>
+        </div>
+
+        <div class="focused-extras" id="focusedExtras">
+          <label class="mini-slider" title="Focused voice Delay send override (double-click to reset)">
+            <span>Delay</span>
+            <input id="focusedDelay" type="range" min="0" max="1" step="0.02" value="0" />
+            <span id="focusedDelayVal" class="mini-val">AUTO</span>
+          </label>
+          <label class="mini-field" title="Live transpose in semitones">
+            <span>Pitch</span>
+            <select id="focusedTranspose">
+              <option value="-12">−12 st</option>
+              <option value="-7">−7 st</option>
+              <option value="-5">−5 st</option>
+              <option value="-2">−2 st</option>
+              <option value="0" selected>0 st</option>
+              <option value="2">+2 st</option>
+              <option value="5">+5 st</option>
+              <option value="7">+7 st</option>
+              <option value="12">+12 st</option>
+            </select>
+          </label>
+          <button id="bakeVoiceBtn" class="btn btn-accent btn-sm" title="Write this voice's live tweaks into its code">Bake Voice → Code</button>
+          <button id="resetVoiceBtn" class="btn btn-subtle btn-sm" title="Reset this voice's live tweaks">Reset Voice</button>
+        </div>
+
+        <div class="inspector-actions">
+          <span id="evalStatus" class="status-pill">Idle</span>
+          <button id="undoCodeBtn" class="btn btn-subtle btn-sm" title="Undo last code change" disabled>Undo</button>
+          <button id="applyCodeBtn" class="btn btn-play btn-sm" title="Hot-swap code live (Ctrl+Enter)">Apply (Ctrl+↵)</button>
+        </div>
+      </div>
+
+      <div class="inspector-body" id="inspectorBody">
+        <div id="focusedEditorWrap" class="focused-editor-wrap"></div>
+        <div id="fullEditorWrap" class="full-editor-wrap hidden">
+          <textarea id="fullCodeEditor" class="code-textarea full-textarea" spellcheck="false"></textarea>
+        </div>
+      </div>
+
+      <div class="inspector-footer">
+        <span><strong>Ctrl+Enter</strong> live hot-swap (old groove keeps playing on typos)</span>
+        <span><strong>Alt+Drag</strong> any number in code to scrub live</span>
+        <span><strong>Double-click</strong> any slider to reset to AUTO</span>
+        <span><strong>Drag top ruler</strong> to loop a section</span>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="js/live-app.js"></script>
+</body>
+</html>
