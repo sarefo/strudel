@@ -418,8 +418,16 @@ export class StrudelLiveEngine {
         await Promise.allSettled(tasks);
       };
 
+      // Create AudioContext upfront and pass it into initStrudel().
+      // This works around an upstream @strudel/web@1.4.0 bug where webaudioRepl()
+      // calls setAudioContext(getAudioContext()), closing its own freshly-created context.
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioContext = AudioCtx ? new AudioCtx() : undefined;
+      this.audioContext = audioContext;
+
       // Pass hooks in case @strudel/web forwards repl options
       const initRes = await window.initStrudel({
+        ...(audioContext ? { audioContext } : {}),
         prebake,
         beforeEval: () => this._installEvalHooks(),
         editPattern: (pat) => this._commitHookedEval(pat),
@@ -428,6 +436,16 @@ export class StrudelLiveEngine {
           if (this._captureState) this._captureState.error = err;
         },
       });
+
+      // Ensure AudioContext is running and AudioWorklets are initialized on first Play click
+      // (initStrudel's initAudioOnFirstClick listens for a future mousedown, which misses the current click)
+      if (audioContext && audioContext.state === 'suspended') {
+        await audioContext.resume().catch(() => {});
+      }
+      const initAudioFn = window.initAudio || window.strudel?.initAudio;
+      if (typeof initAudioFn === 'function') {
+        await initAudioFn().catch((e) => console.warn('initAudio warning:', e));
+      }
 
       const strudelNs = window.strudel || {};
       const replFn = window.repl || strudelNs.repl;
@@ -887,7 +905,7 @@ export class StrudelLiveEngine {
     // Resume AudioContext if suspended
     try {
       const getAC = window.getAudioContext || window.strudel?.getAudioContext;
-      const ac = typeof getAC === 'function' ? getAC() : null;
+      const ac = this.audioContext || (typeof getAC === 'function' ? getAC() : null);
       if (ac && ac.state === 'suspended') {
         await ac.resume();
       }
