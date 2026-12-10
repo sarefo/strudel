@@ -15,9 +15,10 @@ let vimPromise = null;
 let docsPromise = null;
 let strudelDocs = { docs: {}, aliases: {} };
 
-let vimEnabled = false;
+let vimEnabled = true;
 try {
-  vimEnabled = localStorage.getItem('strudel-live-vim') === '1';
+  const saved = localStorage.getItem('strudel-live-vim');
+  if (saved !== null) vimEnabled = saved === '1';
 } catch { /* ignore */ }
 
 // Track all live editor instances so toggling Vim updates every editor immediately
@@ -56,7 +57,7 @@ export async function setVimEnabled(enabled) {
   if (vimEnabled) {
     const vimMod = await loadVimExtension();
     if (vimMod?.vim) {
-      vimExt = [vimMod.vim()];
+      vimExt = [vimMod.vim({ status: true })];
     } else {
       vimEnabled = false;
       return false;
@@ -128,7 +129,7 @@ async function loadCodeMirror() {
 
 async function loadVimExtension() {
   if (!vimPromise) {
-    const deps = '?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.5,@codemirror/language@6.11.0,@codemirror/commands@6.8.1';
+    const deps = '?deps=@codemirror/state@6.5.2,@codemirror/view@6.36.5,@codemirror/language@6.11.0,@codemirror/commands@6.8.1,@codemirror/search@6.5.11';
     vimPromise = import(`https://esm.sh/@replit/codemirror-vim@6.2.1${deps}`)
       .then((mod) => {
         // Map Vim `:w` to live hot-swap (just like saving in a live-coding IDE!)
@@ -528,7 +529,7 @@ export function createStrudelEditor(container, {
       } = cm;
 
       vimCompartment = new Compartment();
-      const initialVimExt = vimEnabled && vimMod?.vim ? [vimMod.vim()] : [];
+      const initialVimExt = vimEnabled && vimMod?.vim ? [vimMod.vim({ status: true })] : [];
 
       const studioHighlight = HighlightStyle.define([
         { tag: tags.keyword, color: '#c4b5fd', fontWeight: '600' },
