@@ -623,19 +623,21 @@ export class StrudelLiveEngine {
       Math.random = mulberry32(this.currentSeed);
     }
 
-    // Intercept mask() so we remember the unmasked base pattern for "Bypass Mask (∞)"
+    // Intercept mask() so we remember both the unmasked base pattern (for Bypass Mask ∞)
+    // and the mask pattern itself (for instant <1ms 64-bar arrangement visualization!)
     if (proto && cap.saved.mask) {
       const origMask = cap.saved.mask;
       proto.mask = function (...args) {
         const res = origMask.apply(this, args);
         if (res && typeof res === 'object') {
           res.__unmasked = this;
+          res.__maskArg = args[0];
         }
         return res;
       };
     }
 
-    // Propagate __unmasked through common outer chain methods (.seed, .gain, .lpf, etc.)
+    // Propagate __unmasked and __maskArg through common outer chain methods (.seed, .gain, .lpf, etc.)
     if (proto) {
       for (const m of ['seed', 'gain', 'postgain', 'lpf', 'hpf', 'room', 'delay', 'transpose', 'pan', 's', 'sound']) {
         if (typeof proto[m] === 'function') {
@@ -643,11 +645,16 @@ export class StrudelLiveEngine {
           cap.saved.propagated[m] = orig;
           proto[m] = function (...args) {
             const res = orig.apply(this, args);
-            if (this.__unmasked && res && typeof res === 'object') {
-              try {
-                res.__unmasked = orig.apply(this.__unmasked, args);
-              } catch {
-                res.__unmasked = this.__unmasked;
+            if (res && typeof res === 'object') {
+              if (this.__unmasked) {
+                try {
+                  res.__unmasked = orig.apply(this.__unmasked, args);
+                } catch {
+                  res.__unmasked = this.__unmasked;
+                }
+              }
+              if (this.__maskArg !== undefined) {
+                res.__maskArg = this.__maskArg;
               }
             }
             return res;
@@ -672,6 +679,7 @@ export class StrudelLiveEngine {
           initiallySoloed,
           pattern: this,
           unmaskedPattern: this.__unmasked || null,
+          maskPattern: this.__maskArg !== undefined ? this.__maskArg : null,
           hasMask: Boolean(this.__unmasked || parsedHint?.hasMask),
         });
         return this;
@@ -1020,30 +1028,140 @@ export class StrudelLiveEngine {
     return this.currentSeed;
   }
 
-  // ---------- Asynchronous Non-Blocking Arrangement Analyzer ----------
+  // ---------- Instant & Deep Arrangement Analyzers ----------
 
   /**
-   * Computes per-voice bar density & novelty across `bars` cycles,
-   * yielding between voices so audio playback never glitches.
+   * Ultra-fast (<50ms total) arrangement activity map using each voice's compiled
+   * mask pattern directly, avoiding heavy multi-second synth/LFO queries while playing.
    */
-  async analyzeArrangement(bars, onProgress) {
+  analyzeArrangementFast(bars, fallbackEstimator) {
+    const perVoice = new Map();
+    const reifyFn = window.reify || window.strudel?.reify;
+    const miniFn = window.mini || window.strudel?.mini;
+
+    for (let i = 0; i < this.voices.length; i++) {
+      const v = this.voices[i];
+      let barData = null;
+
+      // 1. If the voice has a compiled `.mask(...)`, querying ONLY the mask takes <0.5ms!
+      if (v.maskPattern != null) {
+        try {
+          const mp =
+            typeof v.maskPattern?.queryArc === 'function'
+              ? v.maskPattern
+              : typeof v.maskPattern === 'string' && typeof miniFn === 'function'
+                ? miniFn(v.maskPattern)
+                : typeof reifyFn === 'function'
+                  ? reifyFn(v.maskPattern)
+                  : null;
+          if (mp && typeof mp.queryArc === 'function') {
+            barData = new Array(bars);
+            for (let b = 0; b < bars; b++) {
+              const hs = mp.queryArc(b, b + 1).filter((h) => h.whole);
+              let activeDur = 0;
+              for (const h of hs) {
+                const val = h.value;
+                const truthy = val !== 0 && val !== '0' && val !== false && val !== '~' && val != null;
+                if (truthy) {
+                  activeDur += Number(h.part.end.valueOf()) - Number(h.part.begin.valueOf());
+                }
+              }
+              const level = Math.min(1, activeDur);
+              barData[b] = { count: level > 0 ? Math.max(1, Math.round(level * 4)) : 0, level, changed: null };
+            }
+          }
+        } catch {
+          barData = null;
+        }
+      }
+
+      // 2. Otherwise use the fast static estimator (which handles `.struct("<...>")` too!)
+      if (!barData && typeof fallbackEstimator === 'function') {
+        barData = fallbackEstimator(i, v, bars);
+      }
+
+      if (!barData) {
+        barData = Array.from({ length: bars }, () => ({ count: 2, level: 0.7, changed: null }));
+      }
+      perVoice.set(v.name, barData);
+    }
+
+    return this._summarizeArrangement(bars, perVoice, false);
+  }
+
+  /**
+   * Deep per-bar novelty & event-density scan.
+   * Queries 1 bar at a time with yields so audio playback stays smooth.
+   */
+  async analyzeArrangementDeep(bars, onProgress, existingPerVoice = null) {
     const runId = ++this._analysisRunId;
     const voices = this.voices.slice();
     const perVoice = new Map();
 
-    for (let i = 0; i < voices.length; i++) {
-      if (runId !== this._analysisRunId) return null; // superseded
-      const v = voices[i];
-      const data = analyzeVoicePattern(v.pattern, bars);
-      perVoice.set(v.name, data);
-      onProgress?.({ voiceName: v.name, data, done: i + 1, total: voices.length });
-      // Yield back to browser & audio clock between voices
-      await new Promise((r) => setTimeout(r, 8));
+    for (let vi = 0; vi < voices.length; vi++) {
+      if (runId !== this._analysisRunId) return null;
+      const v = voices[vi];
+      const existing = existingPerVoice?.get(v.name);
+      const barData = new Array(bars);
+      let prevSig = '';
+
+      for (let b = 0; b < bars; b++) {
+        if (runId !== this._analysisRunId) return null;
+
+        // Skip bars already known to be masked silent!
+        if (existing && existing[b] && existing[b].count === 0 && v.maskPattern != null) {
+          barData[b] = { count: 0, level: 0, sig: '', changed: false };
+          prevSig = '';
+          continue;
+        }
+
+        const t0 = performance.now();
+        let haps = [];
+        try {
+          haps = v.pattern.queryArc(b, b + 1).filter((h) => h.whole && h.hasOnset());
+        } catch {
+          haps = [];
+        }
+        const count = haps.length;
+        if (count === 0) {
+          barData[b] = { count: 0, level: 0, sig: '', changed: false };
+          prevSig = '';
+        } else {
+          const parts = [];
+          const limit = Math.min(count, 24);
+          for (let i = 0; i < limit; i++) {
+            const h = haps[i];
+            const pos = Math.round((Number(h.whole.begin.valueOf()) - b) * 16);
+            const val = h.value || {};
+            const s = val.s ?? val.sound ?? '';
+            const n = val.note ?? val.n ?? '';
+            const lpf = typeof val.lpf === 'number' ? Math.round(val.lpf / 150) : '';
+            parts.push(`${pos}:${s}:${n}:${lpf}`);
+          }
+          const sig = parts.join('|');
+          const changed = b === 0 ? true : sig !== prevSig;
+          barData[b] = { count, level: Math.min(1, Math.sqrt(count / 8)), sig, changed };
+          prevSig = sig;
+        }
+
+        // Yield frequently so the audio clock never starves
+        const elapsed = performance.now() - t0;
+        if (elapsed > 10 || b % 8 === 7) {
+          await new Promise((r) => setTimeout(r, elapsed > 25 ? 36 : 12));
+        }
+      }
+
+      if (runId !== this._analysisRunId) return null;
+      perVoice.set(v.name, barData);
+      onProgress?.({ voiceName: v.name, data: barData, done: vi + 1, total: voices.length });
     }
 
     if (runId !== this._analysisRunId) return null;
+    return this._summarizeArrangement(bars, perVoice, true);
+  }
 
-    // Aggregate song-level metrics per bar (energy + novelty + flat-stretch detection)
+  _summarizeArrangement(bars, perVoice, hasNovelty) {
+    const voices = this.voices;
     const songBars = new Array(bars);
     let longestFlat = { length: 0, startBar: 0 };
     let curFlatLen = 0;
@@ -1073,8 +1191,7 @@ export class StrudelLiveEngine {
         activeBarCount++;
       }
 
-      // A "flat" bar has active voices, none of which changed vs the previous bar
-      if (b > 0 && activeVoices > 0 && changedVoices === 0) {
+      if (hasNovelty && b > 0 && activeVoices > 0 && changedVoices === 0) {
         if (curFlatLen === 0) curFlatStart = b;
         curFlatLen++;
         if (curFlatLen > longestFlat.length) {
@@ -1091,6 +1208,7 @@ export class StrudelLiveEngine {
       bars,
       perVoice,
       songBars,
+      hasNovelty,
       avgNovelty: activeBarCount > 0 ? totalNovelty / activeBarCount : 0,
       longestFlat,
     };

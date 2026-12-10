@@ -71,7 +71,7 @@
     <section class="ruler-bar">
       <div class="ruler-controls">
         <div class="ruler-control-row">
-          <span class="section-label">VOICES (<span id="voiceCount">0</span>)</span>
+          <span class="section-label">TRACKS (<span id="voiceCount">0</span>)</span>
           <label class="inline-field compact" title="Arrangement overview length in bars">
             <span>View</span>
             <select id="horizonSelect">
@@ -87,9 +87,10 @@
           <input id="loopEndInput" class="bar-input" type="number" min="1" max="256" value="16" title="Loop end bar" />
           <button id="loopShiftBack" class="btn btn-mini" title="Shift loop back">◀</button>
           <button id="loopShiftFwd" class="btn btn-mini" title="Shift loop forward">▶</button>
+          <button id="deepScanBtn" class="btn btn-mini" title="Scan every bar of every track to highlight repeating vs. evolving bars">🔍 Novelty</button>
         </div>
-        <div class="evolution-summary" id="evolutionSummary" title="Measures how much voices change from bar to bar across the arrangement">
-          Evolution: ready
+        <div class="evolution-summary" id="evolutionSummary" title="Summary of track arrangement across the song">
+          Click any bar to jump • Drag bar ruler to loop
         </div>
       </div>
 
@@ -111,9 +112,10 @@
 
       <div class="inspector-header">
         <div class="inspector-tabs">
-          <button id="tabFocused" class="tab-btn active">Focused Voice</button>
-          <button id="tabFull" class="tab-btn">Full File</button>
-          <button id="toggleInspectorBtn" class="btn btn-mini" title="Collapse / expand code inspector">▾</button>
+          <button id="tabFocused" class="tab-btn active" title="Show only the code for the track currently selected above">Selected Track</button>
+          <button id="tabFull" class="tab-btn" title="Show the entire .strudel file (all tracks, definitions, and shared helpers)">Whole Song</button>
+          <button id="toggleInspectorBtn" class="btn btn-mini" title="Collapse / expand code editor">▾</button>
+          <span class="inspector-hint" id="inspectorHint">Click any track above to edit its code</span>
         </div>
 
         <div class="focused-extras" id="focusedExtras">

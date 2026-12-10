@@ -1,5 +1,6 @@
 import {
   parseStrudelFile,
+  estimateVoiceBars,
   getFocusedVoiceBlocks,
   applyFocusedBlocks,
   bakeVoiceOverridesToCode,
@@ -19,7 +20,8 @@ const state = {
   selectedVoiceIdx: 0,
   activeTab: 'focused',   // 'focused' | 'full'
   horizonBars: 64,
-  analysis: null,         // { bars, perVoice, songBars, avgNovelty, longestFlat }
+  analysis: null,         // { bars, perVoice, songBars, hasNovelty, avgNovelty, longestFlat }
+  voiceBars: new Map(),   // voiceName -> [{ count, level, changed }] (never wiped on redraw)
   focusedBlocks: [],
   fileHandle: null,       // File System Access API handle when saved locally
   dirtyEval: false,
@@ -54,6 +56,7 @@ const el = {
   loopEndInput: document.getElementById('loopEndInput'),
   loopShiftBack: document.getElementById('loopShiftBack'),
   loopShiftFwd: document.getElementById('loopShiftFwd'),
+  deepScanBtn: document.getElementById('deepScanBtn'),
   evolutionSummary: document.getElementById('evolutionSummary'),
   rulerWrap: document.getElementById('rulerWrap'),
   rulerCanvas: document.getElementById('rulerCanvas'),
@@ -87,6 +90,31 @@ const engine = new StrudelLiveEngine({
   onStatus: (msg, level) => setStatus(msg, level),
   onPlayState: (playing) => updatePlayButton(playing),
 });
+
+function getVoiceColor(voiceName) {
+  const n = String(voiceName || '').toLowerCase();
+  if (/kick|bd|snare|sd|hat|hh|oh|clap|cp|crash|metal|riser|perc|drum/.test(n)) {
+    return { fill: 'rgba(251, 191, 36, 0.72)', dim: 'rgba(251, 191, 36, 0.36)', top: '#fcd34d' }; // amber (drums)
+  }
+  if (/vox|voc|blind|speech|russian|brazil|zaz|swing|botanik|sklaven/.test(n)) {
+    return { fill: 'rgba(167, 139, 250, 0.75)', dim: 'rgba(167, 139, 250, 0.38)', top: '#c4b5fd' }; // violet (vocals/samples)
+  }
+  if (/bass|sub|drone|grit|pad/.test(n)) {
+    return { fill: 'rgba(52, 211, 153, 0.68)', dim: 'rgba(52, 211, 153, 0.34)', top: '#6ee7b7' }; // emerald (bass/beds)
+  }
+  return { fill: 'rgba(56, 189, 248, 0.74)', dim: 'rgba(56, 189, 248, 0.36)', top: '#7dd3fc' }; // cyan (synths/leads)
+}
+
+function populateEstimatedTimelines() {
+  state.voiceBars.clear();
+  const voices = state.parsed?.voices || [];
+  const bars = state.horizonBars;
+  for (const v of voices) {
+    state.voiceBars.set(v.name, estimateVoiceBars(v, bars));
+  }
+  state.analysis = null;
+  updateEvolutionSummary();
+}
 
 // ---------- Log frequency helpers ----------
 const LPF_MIN = 120;
@@ -216,14 +244,14 @@ async function loadTrack(fileObj) {
     }
 
     state.selectedVoiceIdx = 0;
-    state.analysis = null;
     el.fullCodeEditor.value = state.code;
+    populateEstimatedTimelines();
 
     renderVoiceList();
     renderFocusedEditor();
-    drawRuler();
+    drawAllTimelines();
 
-    setStatus(`Loaded ${state.parsed.voices.length} voice(s) — press ▶ Play`, '');
+    setStatus(`Loaded ${state.parsed.voices.length} track(s) — press ▶ Play`, '');
 
     // If engine is already booted, pre-compile & analyze right away!
     if (engine.booted) {
@@ -264,28 +292,59 @@ async function evaluateCurrentCode({ autostart = false, preserveOverrides = true
   renderVoiceList();
   renderFocusedEditor();
 
-  setStatus(`✓ ${res.voices.length} voices • ${res.elapsedMs}ms`, 'ok');
+  setStatus(`✓ ${res.voices.length} tracks • ${res.elapsedMs}ms`, 'ok');
 
-  // Run non-blocking long-form arrangement analyzer
-  runArrangementAnalysis();
+  // Instant (<50ms) compiled arrangement overview — zero audio hiccups!
+  runFastArrangementAnalysis();
   return true;
 }
 
-async function runArrangementAnalysis() {
+function runFastArrangementAnalysis() {
   if (!engine.voices.length) return;
-  el.evolutionSummary.textContent = `Analyzing ${state.horizonBars} bars…`;
-  const result = await engine.analyzeArrangement(state.horizonBars, ({ voiceName, data }) => {
-    drawVoiceTimeline(voiceName, data);
+  const parsedVoices = state.parsed?.voices || [];
+  const res = engine.analyzeArrangementFast(state.horizonBars, (idx, _v, bars) => {
+    const pv = parsedVoices[idx];
+    return pv ? estimateVoiceBars(pv, bars) : null;
   });
-  if (!result) return; // cancelled by newer eval
-  state.analysis = result;
+  state.analysis = res;
+  state.voiceBars = new Map(res.perVoice);
   updateEvolutionSummary();
   drawAllTimelines();
 }
 
+async function runDeepNoveltyScan() {
+  if (!engine.voices.length) {
+    const ok = await evaluateCurrentCode({ autostart: false, preserveOverrides: true });
+    if (!ok) return;
+  }
+  el.deepScanBtn.disabled = true;
+  el.evolutionSummary.textContent = `Scanning novelty across ${state.horizonBars} bars…`;
+  try {
+    const result = await engine.analyzeArrangementDeep(
+      state.horizonBars,
+      ({ voiceName, data, done, total }) => {
+        state.voiceBars.set(voiceName, data);
+        drawVoiceTimeline(voiceName, data);
+        drawRuler();
+        el.evolutionSummary.textContent = `Scanning novelty: ${done}/${total} tracks…`;
+      },
+      state.voiceBars,
+    );
+    if (!result) return;
+    state.analysis = result;
+    state.voiceBars = new Map(result.perVoice);
+    updateEvolutionSummary();
+    drawAllTimelines();
+    showToast('Novelty scan complete');
+  } finally {
+    el.deepScanBtn.disabled = false;
+  }
+}
+
 function updateEvolutionSummary() {
-  if (!state.analysis) {
-    el.evolutionSummary.textContent = 'Evolution: press ▶ Play to analyze arrangement';
+  if (!state.analysis || !state.analysis.hasNovelty) {
+    const count = state.parsed?.voices?.length || 0;
+    el.evolutionSummary.textContent = `${count} tracks across ${state.horizonBars} bars • Click bar to jump, drag ruler to loop`;
     return;
   }
   const pct = Math.round(state.analysis.avgNovelty * 100);
@@ -563,10 +622,12 @@ function selectVoice(idx) {
 function renderFocusedEditor() {
   const voices = state.parsed?.voices || [];
   const voice = voices[state.selectedVoiceIdx];
-  el.tabFocused.textContent = voice ? `Focused: ${voice.name}` : 'Focused Voice';
+  const totalLines = state.code ? state.code.split('\n').length : 0;
+  el.tabFocused.textContent = voice ? `Selected Track: ${voice.name}` : 'Selected Track';
+  el.tabFull.textContent = `Whole Song (${totalLines} lines)`;
 
   if (!voice) {
-    el.focusedEditorWrap.innerHTML = '<div class="empty-state">Click a voice to inspect its pattern code.</div>';
+    el.focusedEditorWrap.innerHTML = '<div class="empty-state">Click any track above to edit its code, or switch to "Whole Song".</div>';
     return;
   }
 
@@ -580,13 +641,20 @@ function renderFocusedEditor() {
   state.focusedBlocks = getFocusedVoiceBlocks(state.code, state.parsed, state.selectedVoiceIdx);
   el.focusedEditorWrap.innerHTML = '';
 
-  state.focusedBlocks.forEach((blk, bIdx) => {
+  state.focusedBlocks.forEach((blk) => {
     const card = document.createElement('div');
     card.className = `code-block-card${blk.role === 'voice' ? ' voice-line-card' : ''}`;
 
+    const roleTitle =
+      blk.role === 'def'
+        ? `Sound & Pattern Definition (${blk.label})`
+        : voice.isSinglePattern
+          ? 'Main Pattern'
+          : `Arrangement / Output Line (${voice.label}:) — controls when "${voice.name}" plays`;
+
     const meta = document.createElement('div');
     meta.className = 'code-block-meta';
-    meta.innerHTML = `<span class="block-role">${blk.label}</span><span>lines ${blk.startLine}–${blk.endLine}</span>`;
+    meta.innerHTML = `<span class="block-role">${roleTitle}</span><span>lines ${blk.startLine}–${blk.endLine}</span>`;
 
     const ta = document.createElement('textarea');
     ta.className = 'code-textarea';
@@ -738,24 +806,31 @@ function drawRuler() {
   const bars = state.horizonBars;
   const barW = w / bars;
 
-  ctx.fillStyle = '#10151f';
+  ctx.fillStyle = '#0e131d';
   ctx.fillRect(0, 0, w, h);
 
-  // Song-level energy & novelty strip at top (12px)
-  if (state.analysis?.songBars) {
-    const sb = state.analysis.songBars;
-    const maxEv = Math.max(1, ...sb.map((x) => x.totalEvents));
-    for (let b = 0; b < bars && b < sb.length; b++) {
-      const cell = sb[b];
-      if (!cell.activeVoices) continue;
-      const intensity = Math.min(1, cell.totalEvents / maxEv);
-      const nov = cell.novelty;
-      // Blend from cool slate (repeating) to vivid emerald/cyan (evolving)
-      ctx.fillStyle = nov > 0.35
-        ? `rgba(52, 211, 153, ${0.22 + intensity * 0.65})`
-        : `rgba(56, 189, 248, ${0.14 + intensity * 0.35})`;
-      ctx.fillRect(b * barW + 0.5, 2, Math.max(1, barW - 1), 10);
+  // Multi-track stacked miniature overview of ALL tracks in the top 36px of the ruler!
+  const voices = state.parsed?.voices || [];
+  const mapTop = 4;
+  const mapH = Math.max(16, h - 22);
+  if (voices.length > 0) {
+    const laneH = Math.max(1.5, Math.min(4, mapH / voices.length));
+    for (let vi = 0; vi < voices.length; vi++) {
+      const v = voices[vi];
+      const ov = engine.getOverride(v.name, v.initiallyMuted, v.initiallySoloed);
+      const data = state.voiceBars.get(v.name);
+      if (!data) continue;
+      const color = getVoiceColor(v.name);
+      const y = mapTop + vi * laneH;
+      ctx.globalAlpha = ov.muted ? 0.2 : 0.9;
+      for (let b = 0; b < bars && b < data.length; b++) {
+        const cell = data[b];
+        if (!cell || cell.count === 0) continue;
+        ctx.fillStyle = cell.changed === false ? color.dim : color.fill;
+        ctx.fillRect(b * barW + 0.3, y, Math.max(1, barW - 0.6), Math.max(1, laneH - 0.5));
+      }
     }
+    ctx.globalAlpha = 1;
   }
 
   // Loop range highlight (or active drag range)
@@ -769,7 +844,7 @@ function drawRuler() {
       : engine.clock.loopEnd;
     const x0 = (ls / bars) * w;
     const x1 = (Math.min(bars, le) / bars) * w;
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.2)';
     ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h);
     ctx.fillStyle = '#fbbf24';
     ctx.fillRect(x0, h - 3, Math.max(2, x1 - x0), 3);
@@ -783,15 +858,15 @@ function drawRuler() {
     const x = Math.floor(b * barW) + 0.5;
     const isMajor = b % 8 === 0;
     const isMid = b % 4 === 0;
-    ctx.strokeStyle = isMajor ? 'rgba(139, 155, 180, 0.38)' : isMid ? 'rgba(139, 155, 180, 0.16)' : 'rgba(139, 155, 180, 0.06)';
+    ctx.strokeStyle = isMajor ? 'rgba(139, 155, 180, 0.38)' : isMid ? 'rgba(139, 155, 180, 0.14)' : 'rgba(139, 155, 180, 0.05)';
     ctx.beginPath();
-    ctx.moveTo(x, isMajor ? 14 : 24);
+    ctx.moveTo(x, isMajor ? 0 : h - 16);
     ctx.lineTo(x, h);
     ctx.stroke();
 
     if (b % labelEvery === 0) {
-      ctx.fillStyle = isMajor ? '#c8d6eb' : '#6c7c96';
-      ctx.fillText(String(b), x + 3, h - 5);
+      ctx.fillStyle = isMajor ? '#d8e3f4' : '#7385a3';
+      ctx.fillText(String(b), x + 3, h - 3);
     }
   }
 
@@ -811,7 +886,7 @@ function drawVoiceTimeline(voiceName, barData) {
   // Subtle 8-bar background grid lines
   for (let b = 0; b < bars; b += 8) {
     const x = Math.floor(b * barW) + 0.5;
-    ctx.strokeStyle = 'rgba(139, 155, 180, 0.12)';
+    ctx.strokeStyle = 'rgba(139, 155, 180, 0.14)';
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, h);
@@ -822,36 +897,42 @@ function drawVoiceTimeline(voiceName, barData) {
   if (engine.clock.loopEnabled) {
     const x0 = (engine.clock.loopStart / bars) * w;
     const x1 = (Math.min(bars, engine.clock.loopEnd) / bars) * w;
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.09)';
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.1)';
     ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h);
   }
 
-  // Voice density & novelty bars
-  const data = barData || state.analysis?.perVoice?.get(voiceName);
+  // Voice density & novelty bars (read from persistent state.voiceBars — never wiped!)
+  const data = barData || state.voiceBars.get(voiceName);
+  const color = getVoiceColor(voiceName);
   if (data) {
-    const maxCount = Math.max(4, ...data.map((d) => d.count));
-    const padY = 6;
+    const maxCount = Math.max(4, ...data.map((d) => d?.count || 0));
+    const padY = 5;
     const maxH = Math.max(6, h - padY * 2);
 
     for (let b = 0; b < bars && b < data.length; b++) {
       const cell = data[b];
       if (!cell || cell.count === 0) continue;
-      const frac = Math.min(1, Math.sqrt(cell.count / maxCount));
-      const bh = Math.max(4, Math.round(frac * maxH));
-      const x = b * barW + 1;
-      const bw = Math.max(1.5, barW - 2);
+      const frac =
+        cell.changed === null && typeof cell.level === 'number'
+          ? Math.max(0.25, cell.level * 0.78)
+          : Math.min(1, Math.sqrt(cell.count / maxCount));
+      const bh = Math.max(5, Math.round(frac * maxH));
+      const x = b * barW + 0.8;
+      const bw = Math.max(1.5, barW - 1.6);
       const y = h - padY - bh;
 
-      if (cell.changed) {
-        // Evolving bar (differs from previous bar) — crisp cyan/emerald
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+      if (cell.changed === false) {
+        // Deep-scanned repeating bar (identical to previous bar)
+        ctx.fillStyle = color.dim;
         ctx.fillRect(x, y, bw, bh);
-        ctx.fillStyle = '#34d399';
-        ctx.fillRect(x, y, bw, 2);
       } else {
-        // Steady/repeating bar — calmer steel blue
-        ctx.fillStyle = 'rgba(99, 132, 182, 0.36)';
+        // Active or evolving bar
+        ctx.fillStyle = color.fill;
         ctx.fillRect(x, y, bw, bh);
+        if (cell.changed === true) {
+          ctx.fillStyle = color.top;
+          ctx.fillRect(x, y, bw, 2);
+        }
       }
     }
   }
@@ -1102,9 +1183,14 @@ function bindEvents() {
   // Horizon & Loop controls
   el.horizonSelect.addEventListener('change', () => {
     state.horizonBars = parseInt(el.horizonSelect.value, 10) || 64;
-    drawAllTimelines();
-    if (engine.voices.length) runArrangementAnalysis();
+    if (engine.voices.length) runFastArrangementAnalysis();
+    else {
+      populateEstimatedTimelines();
+      drawAllTimelines();
+    }
   });
+
+  el.deepScanBtn.addEventListener('click', () => runDeepNoveltyScan());
 
   const applyLoopInputs = (enabled) => {
     const s = Math.max(0, parseInt(el.loopStartInput.value, 10) || 0);

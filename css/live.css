@@ -287,7 +287,7 @@ html, body {
   background: var(--panel-alt);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  min-height: 54px;
+  height: 62px;
 }
 
 .ruler-controls {
@@ -356,9 +356,12 @@ html, body {
   cursor: crosshair;
   user-select: none;
   min-width: 240px;
+  overflow: hidden;
 }
 
 .ruler-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -387,7 +390,7 @@ html, body {
   display: flex;
   align-items: stretch;
   border-bottom: 1px solid rgba(39, 50, 71, 0.7);
-  min-height: 46px;
+  height: 40px;
   background: var(--panel);
   transition: background 0.1s;
 }
@@ -578,9 +581,12 @@ html, body {
   position: relative;
   cursor: pointer;
   min-width: 240px;
+  overflow: hidden;
 }
 
 .voice-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
@@ -588,7 +594,7 @@ html, body {
 
 /* ========== COLLAPSIBLE FOCUSED CODE INSPECTOR ========== */
 .inspector {
-  height: 290px;
+  height: 225px;
   min-height: 40px;
   max-height: 70vh;
   background: var(--panel);
@@ -637,7 +643,13 @@ html, body {
 .inspector-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+}
+
+.inspector-hint {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-left: 6px;
 }
 
 .tab-btn {

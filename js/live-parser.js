@@ -577,6 +577,99 @@ export function parseStrudelFile(code) {
 }
 
 /**
+ * Fast static estimator for a voice's per-bar activity over `bars` cycles,
+ * parsed from top-level `.mask("<...>")` or `.struct("<...>")`.
+ * Gives an instant arrangement preview before audio evaluation even runs.
+ */
+export function estimateVoiceBars(voice, bars) {
+  const src = stripComments((voice.expr || '') + '\n' + (voice.primaryDef?.text || ''));
+
+  const parseAngleSeq = (patternStr, isMask) => {
+    const inner = patternStr.trim().replace(/^<|>$/g, '').trim();
+    if (!inner) return null;
+    // Tokenize keeping `[...]` groups intact
+    const tokens = [];
+    let i = 0;
+    while (i < inner.length) {
+      while (i < inner.length && /\s/.test(inner[i])) i++;
+      if (i >= inner.length) break;
+      if (inner[i] === '[') {
+        let depth = 1;
+        let j = i + 1;
+        while (j < inner.length && depth > 0) {
+          if (inner[j] === '[') depth++;
+          else if (inner[j] === ']') depth--;
+          j++;
+        }
+        // Check for trailing @N or !N after `]`
+        while (j < inner.length && !/\s/.test(inner[j])) j++;
+        tokens.push(inner.slice(i, j));
+        i = j;
+      } else {
+        let j = i;
+        while (j < inner.length && !/\s/.test(inner[j])) j++;
+        tokens.push(inner.slice(i, j));
+        i = j;
+      }
+    }
+    if (!tokens.length) return null;
+
+    const seq = [];
+    for (const tok of tokens) {
+      const repMatch = tok.match(/^(.+?)[@!](\d+)$/);
+      const base = repMatch ? repMatch[1] : tok;
+      const rep = repMatch ? Math.max(1, parseInt(repMatch[2], 10)) : 1;
+
+      let level = 1;
+      if (base === '0' || base === '~' || base === '-') {
+        level = 0;
+      } else if (base.startsWith('[') && base.endsWith(']')) {
+        const sub = base.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+        const active = sub.filter((x) => x !== '0' && x !== '~' && x !== '-').length;
+        level = sub.length ? active / sub.length : 1;
+      } else if (isMask) {
+        const n = parseFloat(base);
+        level = Number.isFinite(n) ? (n > 0 ? 1 : 0) : 1;
+      } else {
+        level = 1;
+      }
+
+      for (let r = 0; r < rep && seq.length < 512; r++) {
+        seq.push(level);
+      }
+    }
+    if (!seq.length) return null;
+    const out = new Array(bars);
+    for (let b = 0; b < bars; b++) {
+      const lvl = seq[b % seq.length];
+      out[b] = { count: lvl > 0 ? Math.max(1, Math.round(lvl * 4)) : 0, level: lvl, changed: null, estimated: true };
+    }
+    return out;
+  };
+
+  // Prefer `.mask("<...>")` on the voice line
+  const maskMatch = stripComments(voice.expr || '').match(/\.mask\s*\(\s*["'`]\s*(<[^>]+>)\s*["'`]\s*\)/);
+  if (maskMatch) {
+    const res = parseAngleSeq(maskMatch[1], true);
+    if (res) return res;
+  }
+
+  // Fallback to `.struct("<...>")` (e.g. blindheit / crash)
+  const structMatch = src.match(/\.struct\s*\(\s*["'`]\s*(<[^>]+>)\s*["'`]\s*\)/);
+  if (structMatch) {
+    const res = parseAngleSeq(structMatch[1], false);
+    if (res) return res;
+  }
+
+  // Default: active across all bars (continuous voice like drone / grit_bed)
+  const out = new Array(bars);
+  for (let b = 0; b < bars; b++) {
+    out[b] = { count: 2, level: 0.7, changed: null, estimated: true };
+  }
+  return out;
+}
+
+/**
  * Build editable focused blocks for a specific voice:
  * returns an array of editable ranges [{ role, label, start, end, startLine, endLine, text }].
  * Adjacent relatedDefs within 4 lines of each other are merged into one cohesive block.
