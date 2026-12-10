@@ -1,6 +1,8 @@
 import {
   parseStrudelFile,
   estimateVoiceBars,
+  compressMaskBars,
+  upsertMaskInVoiceLine,
   getFocusedVoiceBlocks,
   applyFocusedBlocks,
   bakeVoiceOverridesToCode,
@@ -9,6 +11,11 @@ import {
   StrudelLiveEngine,
   SOUND_PRESETS,
 } from './live-engine.js';
+import {
+  createStrudelEditor,
+  setRepoSampleNames,
+  QUICK_SNIPPETS,
+} from './live-editor.js';
 
 // ---------- State ----------
 const state = {
@@ -22,7 +29,10 @@ const state = {
   horizonBars: 64,
   analysis: null,         // { bars, perVoice, songBars, hasNovelty, avgNovelty, longestFlat }
   voiceBars: new Map(),   // voiceName -> [{ count, level, changed }] (never wiped on redraw)
+  voiceOrder: [],         // custom vertical display order of voice names
   focusedBlocks: [],
+  focusedEditors: [],     // active CodeMirror editor handles in Focused tab
+  fullEditor: null,       // active CodeMirror editor handle in Whole Song tab
   fileHandle: null,       // File System Access API handle when saved locally
   dirtyEval: false,
   dragLoop: null,         // { startBar, currentBar }
@@ -79,7 +89,6 @@ const el = {
   applyCodeBtn: document.getElementById('applyCodeBtn'),
   focusedEditorWrap: document.getElementById('focusedEditorWrap'),
   fullEditorWrap: document.getElementById('fullEditorWrap'),
-  fullCodeEditor: document.getElementById('fullCodeEditor'),
   toast: document.getElementById('toast'),
 };
 
@@ -91,6 +100,89 @@ const engine = new StrudelLiveEngine({
   onStatus: (msg, level) => setStatus(msg, level),
   onPlayState: (playing) => updatePlayButton(playing),
 });
+
+function getFileSymbols() {
+  const syms = new Set();
+  for (const d of state.parsed?.defs || []) syms.add(d.name);
+  for (const v of state.parsed?.voices || []) syms.add(v.name);
+  return [...syms];
+}
+
+function getOrderStorageKey() {
+  return state.currentFile ? `strudel-live-order:${state.currentFile.path}` : null;
+}
+
+function syncVoiceOrder(loadSaved = false) {
+  const voices = state.parsed?.voices || [];
+  const validNames = voices.map((v) => v.name);
+  const validSet = new Set(validNames);
+
+  let order = state.voiceOrder.filter((n) => validSet.has(n));
+  if (loadSaved) {
+    const key = getOrderStorageKey();
+    if (key) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(key) || 'null');
+        if (Array.isArray(saved)) {
+          order = saved.filter((n) => validSet.has(n));
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  for (const name of validNames) {
+    if (!order.includes(name)) order.push(name);
+  }
+  state.voiceOrder = order;
+}
+
+function saveVoiceOrder() {
+  const key = getOrderStorageKey();
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(state.voiceOrder));
+  } catch { /* ignore */ }
+}
+
+/**
+ * Return parsed voices in the user's custom vertical order,
+ * each paired with its original index in `state.parsed.voices`.
+ */
+function getOrderedVoices() {
+  const voices = state.parsed?.voices || [];
+  if (!voices.length) return [];
+  syncVoiceOrder(false);
+  const byName = new Map(voices.map((v, idx) => [v.name, { voice: v, origIdx: idx }]));
+  return state.voiceOrder.map((n) => byName.get(n)).filter(Boolean);
+}
+
+function setFullEditorCode(code) {
+  if (!state.fullEditor) {
+    state.fullEditor = createStrudelEditor(el.fullEditorWrap, {
+      value: code,
+      startLine: 1,
+      getFileSymbols,
+      onChange: (next) => {
+        pushUndo(state.code);
+        state.code = next;
+        state.dirtyEval = true;
+        setStatus('Modified — press Ctrl+Enter to hot-swap', 'busy');
+      },
+      onApply: () => evaluateCurrentCode({ autostart: false, preserveOverrides: true }),
+      onScrubApply: () => evaluateCurrentCode({ autostart: false, preserveOverrides: true }),
+    });
+  } else {
+    state.fullEditor.setValue(code);
+  }
+}
+
+async function loadRepoSamplesForAutocomplete() {
+  try {
+    const res = await fetch('strudel.json');
+    const json = await res.json();
+    const names = Object.keys(json).filter((k) => !k.startsWith('_'));
+    setRepoSampleNames(names);
+  } catch { /* fallback defaults already loaded */ }
+}
 
 function getVoiceColor(voiceName) {
   const n = String(voiceName || '').toLowerCase();
@@ -245,7 +337,9 @@ async function loadTrack(fileObj) {
     }
 
     state.selectedVoiceIdx = 0;
-    el.fullCodeEditor.value = state.code;
+    state.voiceOrder = [];
+    syncVoiceOrder(true);
+    setFullEditorCode(state.code);
     populateEstimatedTimelines();
 
     renderVoiceList();
@@ -286,10 +380,12 @@ async function evaluateCurrentCode({ autostart = false, preserveOverrides = true
   }
   updateSeedUI();
 
-  // Re-render mixer strips (preserving user overrides) & focused inspector
+  // Re-render mixer strips (preserving user overrides & custom track order) & focused inspector
+  syncVoiceOrder(false);
   if (state.selectedVoiceIdx >= state.parsed.voices.length) {
     state.selectedVoiceIdx = Math.max(0, state.parsed.voices.length - 1);
   }
+  setFullEditorCode(state.code);
   renderVoiceList();
   renderFocusedEditor();
 
@@ -372,26 +468,60 @@ function buildSoundOptionsHtml(selectedVal, codeHint) {
   return html;
 }
 
+let draggedVoiceName = null;
+
 function renderVoiceList() {
-  const voices = state.parsed?.voices || [];
-  el.voiceCount.textContent = String(voices.length);
+  const ordered = getOrderedVoices();
+  el.voiceCount.textContent = String(ordered.length);
   el.voiceList.innerHTML = '';
   voiceRowRefs.clear();
 
-  if (!voices.length) {
-    el.voiceList.innerHTML = '<div class="empty-state">No voices detected in this file.</div>';
+  if (!ordered.length) {
+    el.voiceList.innerHTML = '<div class="empty-state">No tracks detected in this file.</div>';
     return;
   }
 
-  voices.forEach((v, idx) => {
+  ordered.forEach(({ voice: v, origIdx: idx }) => {
     const liveVoice = engine.voices[idx];
     const ov = engine.getOverride(v.name, v.initiallyMuted, v.initiallySoloed);
     const hasMask = Boolean(liveVoice?.hasMask || v.hasMask);
 
     const row = document.createElement('div');
     row.className = 'voice-row';
+    row.dataset.voiceName = v.name;
     if (idx === state.selectedVoiceIdx) row.classList.add('selected');
     if (ov.muted) row.classList.add('is-muted');
+
+    // Drag-to-reorder drop targets on each row
+    row.addEventListener('dragover', (e) => {
+      if (!draggedVoiceName || draggedVoiceName === v.name) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const above = e.clientY < rect.top + rect.height / 2;
+      row.classList.toggle('drop-above', above);
+      row.classList.toggle('drop-below', !above);
+    });
+    row.addEventListener('dragleave', () => {
+      row.classList.remove('drop-above', 'drop-below');
+    });
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      row.classList.remove('drop-above', 'drop-below');
+      if (!draggedVoiceName || draggedVoiceName === v.name) return;
+      const rect = row.getBoundingClientRect();
+      const above = e.clientY < rect.top + rect.height / 2;
+      const fromIdx = state.voiceOrder.indexOf(draggedVoiceName);
+      if (fromIdx === -1) return;
+      state.voiceOrder.splice(fromIdx, 1);
+      let toIdx = state.voiceOrder.indexOf(v.name);
+      if (toIdx === -1) toIdx = state.voiceOrder.length;
+      else if (!above) toIdx += 1;
+      state.voiceOrder.splice(toIdx, 0, draggedVoiceName);
+      saveVoiceOrder();
+      renderVoiceList();
+      drawAllTimelines();
+    });
 
     // Left mixer strip
     const strip = document.createElement('div');
@@ -400,11 +530,36 @@ function renderVoiceList() {
     const led = document.createElement('span');
     led.className = 'activity-led';
 
+    // Draggable handle wrapping grip + track name (clicking selects, dragging reorders)
+    const dragHandle = document.createElement('div');
+    dragHandle.className = 'voice-drag-handle';
+    dragHandle.draggable = true;
+    dragHandle.title = `${v.name} (line ${v.startLine}) — click to edit code • drag to reorder track`;
+
+    dragHandle.addEventListener('dragstart', (e) => {
+      draggedVoiceName = v.name;
+      row.classList.add('dragging-row');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', v.name);
+    });
+    dragHandle.addEventListener('dragend', () => {
+      draggedVoiceName = null;
+      row.classList.remove('dragging-row');
+      el.voiceList.querySelectorAll('.drop-above, .drop-below').forEach((n) => {
+        n.classList.remove('drop-above', 'drop-below');
+      });
+    });
+
+    const grip = document.createElement('span');
+    grip.className = 'drag-grip';
+    grip.textContent = '⋮⋮';
+
     const nameBtn = document.createElement('button');
     nameBtn.className = 'voice-name-btn';
     nameBtn.textContent = v.name;
-    nameBtn.title = `${v.name} (line ${v.startLine}) — click to inspect & edit code`;
     nameBtn.addEventListener('click', () => selectVoice(idx));
+
+    dragHandle.append(grip, nameBtn);
 
     // M / S / ∞ toggles
     const toggles = document.createElement('div');
@@ -549,7 +704,7 @@ function renderVoiceList() {
       soundSel.classList.toggle('modified', Boolean(ov.sound));
     });
 
-    strip.append(led, nameBtn, toggles, gainCell, lpfCell, hpfCell, roomCell, soundSel);
+    strip.append(led, dragHandle, toggles, gainCell, lpfCell, hpfCell, roomCell, soundSel);
 
     // Right arrangement timeline canvas
     const tlWrap = document.createElement('div');
@@ -609,7 +764,14 @@ function makeKnobCell({ label, min, max, step, value, display, modified, title, 
   return cell;
 }
 
-// ---------- Focused Code Inspector ----------
+// ---------- Focused Code Inspector (Side-by-Side CodeMirror + Mask Painter) ----------
+function destroyFocusedEditors() {
+  for (const ed of state.focusedEditors) {
+    ed.handle?.destroy();
+  }
+  state.focusedEditors = [];
+}
+
 function selectVoice(idx) {
   state.selectedVoiceIdx = idx;
   const voices = state.parsed?.voices || [];
@@ -620,7 +782,121 @@ function selectVoice(idx) {
   renderFocusedEditor();
 }
 
+function buildMaskPainterWidget(voice, voiceBlockIdx) {
+  const wrap = document.createElement('div');
+  wrap.className = 'mask-painter';
+
+  // Use 16 steps for 16-bar songs, 32 for 32-bar, or 32 2-bar blocks / 64 bars (up to 64 cells)
+  const bars = Math.min(64, state.horizonBars);
+  const barData = state.voiceBars.get(voice.name) || estimateVoiceBars(voice, bars);
+  const flags = Array.from({ length: bars }, (_, b) => Boolean(barData[b]?.count > 0));
+
+  const head = document.createElement('div');
+  head.className = 'mask-painter-head';
+  head.innerHTML = `<span><strong>Arrangement Mask</strong> (${bars} bars — click/drag to paint on/off)</span>`;
+
+  const actions = document.createElement('div');
+  actions.className = 'mask-painter-actions';
+
+  const commitPaintedMask = () => {
+    const maskStr = compressMaskBars(flags);
+    const edEntry = state.focusedEditors.find((e) => e.blockIdx === voiceBlockIdx);
+    if (!edEntry) return;
+    const currentLine = edEntry.handle.getValue();
+    const updatedLine = upsertMaskInVoiceLine(currentLine, maskStr);
+    if (updatedLine !== currentLine) {
+      edEntry.handle.setValue(updatedLine);
+      syncCodeFromFocusedEditors();
+      evaluateCurrentCode({ autostart: false, preserveOverrides: true });
+    }
+  };
+
+  const makeActionBtn = (txt, fn) => {
+    const b = document.createElement('button');
+    b.className = 'snippet-chip';
+    b.textContent = txt;
+    b.addEventListener('click', fn);
+    return b;
+  };
+
+  const paintCells = [];
+  const refreshCells = () => {
+    paintCells.forEach((c, i) => c.classList.toggle('on', flags[i]));
+  };
+
+  actions.append(
+    makeActionBtn('All On', () => { flags.fill(true); refreshCells(); commitPaintedMask(); }),
+    makeActionBtn('All Off', () => { flags.fill(false); refreshCells(); commitPaintedMask(); }),
+    makeActionBtn('Invert', () => { for (let i = 0; i < flags.length; i++) flags[i] = !flags[i]; refreshCells(); commitPaintedMask(); }),
+  );
+  head.appendChild(actions);
+
+  const grid = document.createElement('div');
+  grid.className = 'mask-grid';
+  grid.style.gridTemplateColumns = `repeat(${bars}, 1fr)`;
+
+  let paintingVal = null;
+  let dirtyPaint = false;
+
+  for (let b = 0; b < bars; b++) {
+    const cell = document.createElement('div');
+    cell.className = `mask-cell${flags[b] ? ' on' : ''}${b > 0 && b % 8 === 0 ? ' group-start' : ''}`;
+    cell.title = `Bar ${b}`;
+
+    cell.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      paintingVal = !flags[b];
+      flags[b] = paintingVal;
+      cell.classList.toggle('on', paintingVal);
+      dirtyPaint = true;
+    });
+    cell.addEventListener('mouseenter', () => {
+      if (paintingVal === null) return;
+      if (flags[b] !== paintingVal) {
+        flags[b] = paintingVal;
+        cell.classList.toggle('on', paintingVal);
+        dirtyPaint = true;
+      }
+    });
+
+    paintCells.push(cell);
+    grid.appendChild(cell);
+  }
+
+  const onUp = () => {
+    if (paintingVal !== null) {
+      paintingVal = null;
+      if (dirtyPaint) {
+        dirtyPaint = false;
+        commitPaintedMask();
+      }
+    }
+  };
+  window.addEventListener('mouseup', onUp);
+  // Track cleanup when inspector re-renders
+  wrap._cleanup = () => window.removeEventListener('mouseup', onUp);
+
+  const ticks = document.createElement('div');
+  ticks.className = 'mask-ticks';
+  const step = bars <= 16 ? 4 : bars <= 32 ? 8 : 8;
+  for (let b = 0; b < bars; b += step) {
+    const sp = document.createElement('span');
+    sp.textContent = String(b);
+    ticks.appendChild(sp);
+  }
+  const endSp = document.createElement('span');
+  endSp.textContent = String(bars);
+  ticks.appendChild(endSp);
+
+  wrap.append(head, grid, ticks);
+  return wrap;
+}
+
 function renderFocusedEditor() {
+  // Clean up any previous editors, mask listeners, and detail split listeners
+  el.focusedEditorWrap.querySelectorAll('.mask-painter, .detail-resizer').forEach((n) => n._cleanup?.());
+  destroyFocusedEditors();
+
   const voices = state.parsed?.voices || [];
   const voice = voices[state.selectedVoiceIdx];
   const totalLines = state.code ? state.code.split('\n').length : 0;
@@ -642,50 +918,172 @@ function renderFocusedEditor() {
   state.focusedBlocks = getFocusedVoiceBlocks(state.code, state.parsed, state.selectedVoiceIdx);
   el.focusedEditorWrap.innerHTML = '';
 
-  state.focusedBlocks.forEach((blk) => {
+  const defBlocks = state.focusedBlocks
+    .map((blk, blockIdx) => ({ blk, blockIdx }))
+    .filter((x) => x.blk.role === 'def');
+  const voiceBlocks = state.focusedBlocks
+    .map((blk, blockIdx) => ({ blk, blockIdx }))
+    .filter((x) => x.blk.role === 'voice');
+
+  const createBlockCard = ({ blk, blockIdx }, showSnippets = false) => {
     const card = document.createElement('div');
-    card.className = `code-block-card${blk.role === 'voice' ? ' voice-line-card' : ''}`;
+    card.className = 'code-block-card';
 
     const roleTitle =
       blk.role === 'def'
-        ? `Sound & Pattern Definition (${blk.label})`
+        ? `Sound & Pattern (${blk.label})`
         : voice.isSinglePattern
           ? 'Main Pattern'
-          : `Arrangement / Output Line (${voice.label}:) — controls when "${voice.name}" plays`;
+          : `Arrangement / Output (${voice.label}:)`;
 
     const meta = document.createElement('div');
     meta.className = 'code-block-meta';
     meta.innerHTML = `<span class="block-role">${roleTitle}</span><span>lines ${blk.startLine}–${blk.endLine}</span>`;
+    card.appendChild(meta);
 
-    const ta = document.createElement('textarea');
-    ta.className = 'code-textarea';
-    ta.spellcheck = false;
-    ta.value = blk.text;
-    const lineCount = blk.text.split('\n').length;
-    if (blk.role === 'voice') {
-      ta.rows = Math.min(6, Math.max(2, lineCount));
+    let editorHandle = null;
+
+    if (showSnippets) {
+      const bar = document.createElement('div');
+      bar.className = 'snippet-bar';
+      for (const snip of QUICK_SNIPPETS) {
+        const chip = document.createElement('button');
+        chip.className = 'snippet-chip';
+        chip.textContent = snip.label;
+        chip.title = snip.title;
+        chip.addEventListener('click', () => {
+          editorHandle?.insertSnippet(snip.code);
+        });
+        bar.appendChild(chip);
+      }
+      const cheat = document.createElement('span');
+      cheat.className = 'cheat-pill';
+      cheat.textContent = '? mini-notation';
+      cheat.title = '~ rest  |  *4 repeat  |  /2 slow  |  <a b> alternate bars  |  [a|b] random pool  |  @4 hold 4 bars  |  ?0.4 probability  |  (3,8) euclidean';
+      bar.appendChild(cheat);
+      card.appendChild(bar);
     }
 
-    ta.addEventListener('input', () => {
-      syncCodeFromFocusedEditors();
-    });
-    attachEditorShortcuts(ta);
-    attachAltNumberScrub(ta, () => syncCodeFromFocusedEditors());
+    const host = document.createElement('div');
+    host.className = 'editor-host';
+    card.appendChild(host);
 
-    card.append(meta, ta);
-    el.focusedEditorWrap.appendChild(card);
+    editorHandle = createStrudelEditor(host, {
+      value: blk.text,
+      startLine: blk.startLine,
+      getFileSymbols,
+      onChange: () => syncCodeFromFocusedEditors(),
+      onApply: () => evaluateCurrentCode({ autostart: false, preserveOverrides: true }),
+      onScrubApply: () => evaluateCurrentCode({ autostart: false, preserveOverrides: true }),
+    });
+    state.focusedEditors.push({ blockIdx, handle: editorHandle });
+
+    return card;
+  };
+
+  if (defBlocks.length > 0 && voiceBlocks.length > 0) {
+    // Side-by-side layout: Left = Sound & Pattern definitions | Resizer | Right = Mask Painter + Arrangement ($:)
+    const leftPane = document.createElement('div');
+    leftPane.className = 'detail-pane detail-pane-left';
+    defBlocks.forEach((item, i) => {
+      leftPane.appendChild(createBlockCard(item, i === defBlocks.length - 1));
+    });
+
+    const resizer = document.createElement('div');
+    resizer.className = 'detail-resizer';
+    resizer.title = 'Drag to resize left/right code panes (double-click to reset)';
+    attachDetailSplitResizer(resizer, el.focusedEditorWrap);
+
+    const rightPane = document.createElement('div');
+    rightPane.className = 'detail-pane detail-pane-right';
+    if (!voice.isSinglePattern) {
+      rightPane.appendChild(buildMaskPainterWidget(voice, voiceBlocks[0].blockIdx));
+    }
+    voiceBlocks.forEach((item) => {
+      rightPane.appendChild(createBlockCard(item, false));
+    });
+
+    el.focusedEditorWrap.append(leftPane, resizer, rightPane);
+  } else {
+    // Inline voice (no separate let/const definition): Left = Code with snippets | Right = Mask Painter (if multi-voice)
+    const soloItem = voiceBlocks[0] || defBlocks[0];
+    if (!voice.isSinglePattern && soloItem) {
+      const leftPane = document.createElement('div');
+      leftPane.className = 'detail-pane detail-pane-left';
+      leftPane.appendChild(createBlockCard(soloItem, true));
+
+      const resizer = document.createElement('div');
+      resizer.className = 'detail-resizer';
+      resizer.title = 'Drag to resize left/right panes (double-click to reset)';
+      attachDetailSplitResizer(resizer, el.focusedEditorWrap);
+
+      const rightPane = document.createElement('div');
+      rightPane.className = 'detail-pane detail-pane-right';
+      rightPane.appendChild(buildMaskPainterWidget(voice, soloItem.blockIdx));
+
+      el.focusedEditorWrap.append(leftPane, resizer, rightPane);
+    } else if (soloItem) {
+      const soloPane = document.createElement('div');
+      soloPane.className = 'detail-pane detail-pane-solo';
+      soloPane.appendChild(createBlockCard(soloItem, true));
+      el.focusedEditorWrap.appendChild(soloPane);
+    }
+  }
+}
+
+function attachDetailSplitResizer(resizer, container) {
+  const applyPct = (pct) => {
+    const clamped = Math.max(28, Math.min(78, pct));
+    document.documentElement.style.setProperty('--detail-split', `${clamped.toFixed(1)}%`);
+    try { localStorage.setItem('strudel-live-detail-split', String(clamped.toFixed(1))); } catch {}
+  };
+  try {
+    const saved = parseFloat(localStorage.getItem('strudel-live-detail-split') || '');
+    if (Number.isFinite(saved) && saved >= 28 && saved <= 78) {
+      document.documentElement.style.setProperty('--detail-split', `${saved}%`);
+    }
+  } catch {}
+
+  let dragging = false;
+  resizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    dragging = true;
+    resizer.classList.add('dragging');
+    document.body.style.cursor = 'ew-resize';
   });
+  resizer.addEventListener('dblclick', () => applyPct(62));
+  const onMove = (e) => {
+    if (!dragging) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    applyPct(pct);
+  };
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    document.body.style.cursor = '';
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  resizer._cleanup = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  };
 }
 
 function syncCodeFromFocusedEditors() {
-  const areas = [...el.focusedEditorWrap.querySelectorAll('textarea')];
-  if (areas.length !== state.focusedBlocks.length) return;
-  const newTexts = areas.map((a) => a.value);
+  if (state.focusedEditors.length !== state.focusedBlocks.length) return;
+  const newTexts = new Array(state.focusedBlocks.length);
+  for (const ed of state.focusedEditors) {
+    newTexts[ed.blockIdx] = ed.handle.getValue();
+  }
   const nextCode = applyFocusedBlocks(state.code, state.focusedBlocks, newTexts);
   if (nextCode !== state.code) {
     pushUndo(state.code);
     state.code = nextCode;
-    el.fullCodeEditor.value = state.code;
+    setFullEditorCode(state.code);
     state.parsed = parseStrudelFile(state.code);
     // Refresh block offsets after splice without losing cursor
     state.focusedBlocks = getFocusedVoiceBlocks(state.code, state.parsed, state.selectedVoiceIdx);
@@ -703,88 +1101,6 @@ function pushUndo(prevCode) {
 
 function updateUndoBtn() {
   el.undoCodeBtn.disabled = state.codeHistory.length === 0;
-}
-
-function attachEditorShortcuts(ta) {
-  ta.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      evaluateCurrentCode({ autostart: false, preserveOverrides: true });
-      return;
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const s = ta.selectionStart;
-      const end = ta.selectionEnd;
-      ta.value = ta.value.slice(0, s) + '  ' + ta.value.slice(end);
-      ta.selectionStart = ta.selectionEnd = s + 2;
-      ta.dispatchEvent(new Event('input'));
-    }
-  });
-}
-
-/**
- * Alt + Horizontal Drag on any numeric literal inside a textarea
- * smoothly scrubs its value and triggers debounced live hot-swap!
- */
-function attachAltNumberScrub(ta, onSync) {
-  let scrub = null;
-  let evalTimer = null;
-
-  ta.addEventListener('mousedown', (e) => {
-    if (!e.altKey) return;
-    // Allow selectionStart to settle after click
-    setTimeout(() => {
-      const pos = ta.selectionStart;
-      const txt = ta.value;
-      // Find numeric token around cursor
-      let start = pos;
-      let end = pos;
-      const isNumChar = (c) => /[\d.\-]/.test(c);
-      while (start > 0 && isNumChar(txt[start - 1])) start--;
-      while (end < txt.length && isNumChar(txt[end])) end++;
-      const token = txt.slice(start, end);
-      if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(token)) return;
-
-      const baseVal = parseFloat(token);
-      const hasDot = token.includes('.');
-      const decimals = hasDot ? Math.min(3, token.split('.')[1].length) : 0;
-      const step = hasDot ? Math.pow(10, -decimals) : (Math.abs(baseVal) >= 200 ? 10 : 1);
-
-      scrub = {
-        start,
-        end,
-        baseVal,
-        step,
-        decimals,
-        startX: e.clientX,
-      };
-      ta.classList.add('scrubbing');
-    }, 0);
-  });
-
-  window.addEventListener('mousemove', (e) => {
-    if (!scrub) return;
-    const dx = e.clientX - scrub.startX;
-    const deltaSteps = Math.round(dx / 4);
-    const nextVal = scrub.baseVal + deltaSteps * scrub.step;
-    const formatted = scrub.decimals > 0 ? nextVal.toFixed(scrub.decimals) : String(Math.round(nextVal));
-    ta.value = ta.value.slice(0, scrub.start) + formatted + ta.value.slice(scrub.end);
-    scrub.end = scrub.start + formatted.length;
-    ta.setSelectionRange(scrub.start, scrub.end);
-    onSync();
-
-    clearTimeout(evalTimer);
-    evalTimer = setTimeout(() => {
-      evaluateCurrentCode({ autostart: false, preserveOverrides: true });
-    }, 120);
-  });
-
-  window.addEventListener('mouseup', () => {
-    if (!scrub) return;
-    scrub = null;
-    ta.classList.remove('scrubbing');
-  });
 }
 
 // ---------- Arrangement & Ruler Canvas Drawing ----------
@@ -811,13 +1127,14 @@ function drawRuler() {
   ctx.fillRect(0, 0, w, h);
 
   // Multi-track stacked miniature overview of ALL tracks in the top 36px of the ruler!
-  const voices = state.parsed?.voices || [];
+  // Follows the user's custom vertical drag order.
+  const orderedVoices = getOrderedVoices();
   const mapTop = 4;
   const mapH = Math.max(16, h - 22);
-  if (voices.length > 0) {
-    const laneH = Math.max(1.5, Math.min(4, mapH / voices.length));
-    for (let vi = 0; vi < voices.length; vi++) {
-      const v = voices[vi];
+  if (orderedVoices.length > 0) {
+    const laneH = Math.max(1.5, Math.min(4, mapH / orderedVoices.length));
+    for (let vi = 0; vi < orderedVoices.length; vi++) {
+      const v = orderedVoices[vi].voice;
       const ov = engine.getOverride(v.name, v.initiallyMuted, v.initiallySoloed);
       const data = state.voiceBars.get(v.name);
       if (!data) continue;
@@ -1026,7 +1343,7 @@ function bakeVoices(indices) {
 
   pushUndo(state.code);
   state.code = nextCode;
-  el.fullCodeEditor.value = state.code;
+  setFullEditorCode(state.code);
   evaluateCurrentCode({ autostart: false, preserveOverrides: true });
   showToast(`Baked: ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}`);
 }
@@ -1277,7 +1594,7 @@ function bindEvents() {
     el.tabFocused.classList.remove('active');
     el.fullEditorWrap.classList.remove('hidden');
     el.focusedEditorWrap.classList.add('hidden');
-    el.fullCodeEditor.value = state.code;
+    setFullEditorCode(state.code);
   });
 
   el.toggleInspectorBtn.addEventListener('click', () => {
@@ -1376,19 +1693,6 @@ function bindEvents() {
     showToast(`Reset ${v.name}`);
   });
 
-  // Full file editor
-  el.fullCodeEditor.addEventListener('input', () => {
-    pushUndo(state.code);
-    state.code = el.fullCodeEditor.value;
-    state.dirtyEval = true;
-    setStatus('Modified — press Ctrl+Enter to hot-swap', 'busy');
-  });
-  attachEditorShortcuts(el.fullCodeEditor);
-  attachAltNumberScrub(el.fullCodeEditor, () => {
-    state.code = el.fullCodeEditor.value;
-    state.dirtyEval = true;
-  });
-
   el.applyCodeBtn.addEventListener('click', () => {
     evaluateCurrentCode({ autostart: false, preserveOverrides: true });
   });
@@ -1397,7 +1701,7 @@ function bindEvents() {
     if (!state.codeHistory.length) return;
     state.code = state.codeHistory.pop();
     updateUndoBtn();
-    el.fullCodeEditor.value = state.code;
+    setFullEditorCode(state.code);
     evaluateCurrentCode({ autostart: false, preserveOverrides: true });
     showToast('Undid last code change');
   });
@@ -1409,8 +1713,15 @@ function bindEvents() {
       evaluateCurrentCode({ autostart: false, preserveOverrides: true });
       return;
     }
-    const tag = document.activeElement?.tagName;
-    if (e.code === 'Space' && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'SELECT') {
+    const active = document.activeElement;
+    const tag = active?.tagName;
+    const isEditing =
+      tag === 'TEXTAREA' ||
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      active?.isContentEditable ||
+      Boolean(active?.closest?.('.cm-editor'));
+    if (e.code === 'Space' && !isEditing) {
       e.preventDefault();
       el.playBtn.click();
     }
@@ -1422,5 +1733,6 @@ function bindEvents() {
 // ---------- Boot ----------
 updateSeedUI();
 bindEvents();
+loadRepoSamplesForAutocomplete();
 loadTrackList();
 requestAnimationFrame(animFrame);

@@ -670,6 +670,50 @@ export function estimateVoiceBars(voice, bars) {
 }
 
 /**
+ * Run-length encode an array of boolean/0-1 bar states into Strudel mini-notation,
+ * e.g. [0,0,0,0,1,1,1,1] -> "<0@4 1@4>". Returns null if every bar is ON.
+ */
+export function compressMaskBars(flags) {
+  if (!flags || !flags.length) return null;
+  if (flags.every((x) => Boolean(x))) return null;
+  if (flags.every((x) => !x)) return '0';
+
+  const runs = [];
+  let cur = flags[0] ? 1 : 0;
+  let len = 1;
+  for (let i = 1; i < flags.length; i++) {
+    const val = flags[i] ? 1 : 0;
+    if (val === cur) {
+      len++;
+    } else {
+      runs.push(len === 1 ? String(cur) : `${cur}@${len}`);
+      cur = val;
+      len = 1;
+    }
+  }
+  runs.push(len === 1 ? String(cur) : `${cur}@${len}`);
+  return `<${runs.join(' ')}>`;
+}
+
+/**
+ * Update, insert, or remove `.mask("...")` on a `$:` voice line cleanly.
+ */
+export function upsertMaskInVoiceLine(voiceText, maskStr) {
+  const maskRe = /\.mask\s*\(\s*["'`][^"'`]*["'`]\s*\)/;
+  if (!maskStr) {
+    return voiceText.replace(maskRe, '');
+  }
+  if (maskRe.test(voiceText)) {
+    return voiceText.replace(maskRe, `.mask("${maskStr}")`);
+  }
+  const seedIdx = voiceText.lastIndexOf('.seed(');
+  if (seedIdx !== -1) {
+    return `${voiceText.slice(0, seedIdx)}.mask("${maskStr}")${voiceText.slice(seedIdx)}`;
+  }
+  return `${voiceText}.mask("${maskStr}")`;
+}
+
+/**
  * Build editable focused blocks for a specific voice:
  * returns an array of editable ranges [{ role, label, start, end, startLine, endLine, text }].
  * Adjacent relatedDefs within 4 lines of each other are merged into one cohesive block.
