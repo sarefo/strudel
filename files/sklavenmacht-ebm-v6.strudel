@@ -1,0 +1,378 @@
+/*
+  @title   Sklavenmacht EBM v6
+  @by      sarefo
+  @version 0.6
+  @license CC BY-NC-SA
+  @url     https://sarefo.github.io/strudel
+  @details Gritty industrial Front 242 EBM × Trance seamless 64-bar club loop:
+           opens with "sklavenmacht ... sklaven macht sklaven" followed by a
+           balanced mix of all phrases, semi-random DJ high/low-pass filter washes,
+           counter-rotating stereo panorama sweeps, prime-period LFOs & dry factory metal
+  @stage   [ ] published [x] building [ ] test
+*/
+
+samples('github:sarefo/strudel')
+setcpm(128 / 4)
+
+// new random seed on every evaluation, so two plays never match
+const SEED = Math.floor(Math.random() * 100000)
+
+// sklavenmacht samples:
+// 0   "die blindheit ist vorbei" (1.80s)
+// 1-5 takes of "sklavenmacht"    (spoken audio ~0.95-1.00s, trailing silence trimmed)
+
+// ---- WORDS ---- //
+
+const take = (i) => s("sklavenmacht").n(i)
+
+// waveform-measured word slices per take (S = sklaven, M = macht, F = sklavenmacht)
+const SK = {
+  s1: take(1).begin(.01).end(.44), m1: take(1).begin(.39).end(.66), f1: take(1).begin(.01).end(.66),
+  s2: take(2).begin(.02).end(.50), m2: take(2).begin(.44).end(.75), f2: take(2).begin(.02).end(.75),
+  s3: take(3).begin(.01).end(.48), m3: take(3).begin(.42).end(.63), f3: take(3).begin(.01).end(.63),
+  s4: take(4).begin(.02).end(.60), m4: take(4).begin(.55).end(.90), f4: take(4).begin(.02).end(.90),
+  s5: take(5).begin(.01).end(.38), m5: take(5).begin(.34).end(.53), f5: take(5).begin(.01).end(.53),
+}
+
+// random take selection per word
+const W = {
+  S: "[s1|s2|s3|s4|s5]".inhabit(SK),
+  M: "[m1|m2|m3|m4|m5]".inhabit(SK),
+  F: "[f1|f2|f3|f4|f5]".inhabit(SK),
+}
+
+// Bars 0-3: signature opening -> "sklavenmacht" (bars 0-1), "sklaven macht sklaven" (bars 2-3)
+const intro_sentences = `<[F@5 ~@11] [S@3 M@2 S@4 ~@7]>`.slow(2).inhabit(W)
+
+// Bars 4-63: alternating 2-bar pools for a healthy, balanced mix of
+// "sklaven macht sklaven", "sklavenmacht", "sklaven", plus occasional full combos
+const body_sentences = `<
+  [F@5 ~@11 | ~@4 F@5 ~@7 | S@3 M@2 S@4 ~@7 | ~@2 S@3 M@2 S@4 ~@5 | S@4 ~@12 | F@4 M@2 S@4 ~@6 | ~]
+  [~@4 S@3 M@2 S@4 ~@3 | S@3 ~ M@2 ~ S@4 ~@5 | ~@2 F@5 ~@9 | ~@6 S@4 ~@6 | ~@2 S@4 ~@10 | F@4 M@2 F@5 ~@5 | ~]
+>`.slow(2).inhabit(W)
+
+const sentences = arrange(
+  [4, intro_sentences],
+  [60, body_sentences],
+)
+
+const vox_base = sentences
+  .cut(1)
+  .pan(perlin.slow(6).range(.28, .72))
+  .shape(.46)
+  .hpf(210)
+  .room(.34).size(.58)
+  .delay(.28).delaytime(.352).delayfeedback(.38)
+  .gain(1.2)
+
+// cohesive industrial vocal treatments (intro stays clean & commanding; body mixes FX + pan/filter sweeps)
+const VOX_FX = {
+  clean: vox_base,
+  dark:  vox_base.speed(.83),                                           // darker, menacing pitch
+  crush: vox_base.crush(5).shape(.56),                                  // gritty digital crunch
+  mega:  vox_base.bpf(1350).bpq(2.2).shape(.56).pan(sine.slow(2).range(.2, .8)).gain(1.55),
+  dub:   vox_base.delay(.55).delayfeedback(.58).room(.52).size(.7).pan(sine.slow(3).range(.15, .85)),
+  sweep: vox_base.bpf(sine.fast(1).range(600, 2600)).bpq(1.8).pan(sine.slow(2).range(.12, .88)).gain(1.45),
+}
+
+let vox = arrange(
+  [4, "clean"],
+  [60, "[clean|clean|clean|dark|dark|crush|mega|dub|sweep]".slow(2).early(17)],
+).pick(VOX_FX)
+
+// "die blindheit ist vorbei": opens breakdown (bar 32), 3 pitch states across 192 bars
+let blindheit = s("sklavenmacht:0")
+  .struct("<~!32 x ~!31>")
+  .speed("<1@64 .93@64 .87@64>")
+  .shape(.34)
+  .hpf(180)
+  .pan(sine.slow(3).range(.3, .7))
+  .room(1.0).size(.88)
+  .delay(.32).delaytime(.352).delayfeedback(.52)
+  .gain(1.32)
+
+// ---- SEMI-RANDOM DJ FILTER WASHES ---- //
+
+// occasional 1-bar DJ high-pass wash (mostly 30Hz full weight, sometimes sweeps up or down)
+const kick_hpf_pool = "[30|30|30|30|30|30|30|[50 120 220 320]]"
+const kick_hpf = arrange(
+  [4, "30"],
+  [44, kick_hpf_pool],
+  [4, "30"],
+  [12, kick_hpf_pool],
+)
+
+// occasional 1-bar high-pass lift on bass (keeps bars 0-3 & 48-51 full sub)
+const bass_hpf_pool = "[30|30|30|30|30|30|[70 180 320 460]|[340 200 100 35]]".early(7)
+const bass_hpf = arrange(
+  [4, "30"],
+  [44, bass_hpf_pool],
+  [4, "30"],
+  [12, bass_hpf_pool],
+)
+
+// occasional 1-bar dark bunker low-pass dip on snare/percussion
+const perc_lpf = "[11000|11000|11000|11000|11000|[4200 2100 1100 750]|[750 1400 2800 6000]]".early(11)
+
+// ---- VOCAL "SK" HI-HATS ---- //
+
+const SK_HAT = {
+  // closed hat: crisp "s" sibilance
+  c: "[c1|c2|c3]".inhabit({
+    c1: take(2).begin(.015).end(.055),
+    c2: take(4).begin(.022).end(.076),
+    c3: take(1).begin(.020).end(.070),
+  }),
+  // accent tick: sharp "k" plosive
+  k: "[k1|k2]".inhabit({
+    k1: take(2).begin(.090).end(.132),
+    k2: take(4).begin(.120).end(.168),
+  }),
+  // open hat: full "sk" or longer "s" hiss
+  o: "[o1|o2|o3]".inhabit({
+    o1: take(2).begin(.015).end(.132),
+    o2: take(4).begin(.022).end(.168),
+    o3: take(5).begin(.015).end(.060),
+  }),
+}
+
+let sk_hats = stack(
+  "c*16".inhabit(SK_HAT)
+    .degradeBy(.14)
+    .speed(rand.range(1.02, 1.38))
+    .decay(.048).sustain(0)
+    .hpf(perlin.slow(13).range(2200, 4800))
+    .lpf(perlin.slow(19).range(5200, 11500))
+    .gain(perlin.slow(5).range(1.5, 2.65)),
+  "[~ o ~ o, ~ ~ ~ [~ k?0.35 | k?0.4 ~]]".inhabit(SK_HAT)
+    .speed(rand.range(1.04, 1.18))
+    .decay(.14).sustain(0)
+    .hpf(perlin.slow(11).range(1800, 3600))
+    .gain(1.45)
+)
+  .shape(.38)
+  .pan(sine.slow(7).range(.18, .82))
+  .room(.18)
+
+// ---- INDUSTRIAL DRUMS, MECHANICAL CLATTER & TRANCE TRANSITIONS ---- //
+
+let kick = s("bd*4, [~ ~ ~ [bd?0.3 | [~ bd?0.45]]]*<0 0 0 1>")
+  .bank("RolandTR909")
+  .distort("2.05:.52")
+  .hpf(kick_hpf)
+  .lpf(2200)
+  .gain(.96)
+
+// tight 80s gated industrial EBM snare + clap on 2 & 4, shifting ghost turnarounds + bunker LPF dips
+let snare = s("~ [sd,cp] ~ [sd,cp], ~ ~ ~ [~ sd?0.35 | sd?0.25 ~]")
+  .bank("RolandTR909")
+  .speed(perlin.slow(9).range(.96, 1.04))
+  .hpf(perlin.slow(13).range(90, 340))
+  .lpf(perc_lpf)
+  .shape(.42)
+  .room(.4).size(.42)
+  .gain(".72 .72 .72 .4")
+
+// trance build-up snare roll (bars 44-47) with beat-4 pre-drop vacuum on bar 47
+let buildup_snare = s("<sd*4 sd*8 sd*16 [sd*4 sd*4 sd*4 ~]>")
+  .bank("RolandTR909")
+  .speed("<1 1.06 1.14 1.24>")
+  .hpf("<400 700 1100 1600>")
+  .shape(.36)
+  .pan(sine.fast(1).range(.28, .72))
+  .room(.38).size(.48)
+  .gain("<.3 .45 .62 .78>")
+
+// dry mechanical factory rim + bitcrushed piston click (no ride cymbal) with wide pan & filter sweeps
+let metal = stack(
+  s("[~ ~ rim ~ ~ rim?0.3 ~ [~ rim] | ~ rim?0.4 ~ ~ rim ~ [~ rim?0.35] ~ | ~ ~ rim ~ [~ rim?0.4] ~ rim?0.35 ~]")
+    .bank("RolandTR909")
+    .speed("<1 .92 1.14 .86 1.06>")
+    .hpf(perlin.slow(11).range(650, 2400))
+    .lpf(perlin.slow(17).range(2200, 6200))
+    .shape(.48)
+    .crush(7)
+    .gain(.44),
+  s("~ ~ ~ ~ ~ [~ cp?0.5] ~ ~")
+    .bank("RolandTR909")
+    .speed(rand.range(.62, .78))
+    .decay(.045).sustain(0)
+    .hpf(700).lpf(2800)
+    .crush(5)
+    .shape(.52)
+    .gain(.36)
+)
+  .room(.28).size(.36)
+  .pan(sine.slow(5).range(.12, .88))
+
+// crisp closed 909 shimmer ONLY on the main climax (bars 48-55) — no open cymbal
+let hats909 = s("hh*16")
+  .bank("RolandTR909")
+  .degradeBy(.22)
+  .shape(.28)
+  .gain(perlin.slow(3).range(.11, .24))
+  .hpf(perlin.slow(9).range(5500, 8200))
+  .pan(sine.slow(7).range(.85, .15))
+
+// dark filtered warehouse impact on breakdown entry (bar 32) and climax drop (bar 48)
+let crash = s("cr")
+  .bank("RolandTR909")
+  .struct("<~!32 x ~!15 x ~!15>")
+  .speed(.76)
+  .hpf(900).lpf(3600)
+  .shape(.38)
+  .room(.9).size(.92)
+  .gain(.48)
+
+// 8-bar gritty white-noise riser (bars 40-47) with stereo swirl, cutting on beat 4 before the drop
+let riser = s("white*8")
+  .lpf("<500@40 600 850 1200 1700 2400 3400 4600 [6000 7600 9000 500] 500@16>")
+  .hpf(380)
+  .shape(.32)
+  .decay(.16).sustain(.2)
+  .pan(sine.fast(2).range(.15, .85))
+  .room(.6).size(.75)
+  .gain("<0@40 .03 .05 .07 .09 .12 .15 .19 [.22 .24 .26 0] 0@16>")
+
+// subtle industrial factory steam / machine hum sweeping across the stereo warehouse
+let grit_bed = s("pink*4")
+  .bpf(perlin.slow(19).range(200, 1450)).bpq(3.2)
+  .shape(.5)
+  .crush(7)
+  .decay(.35).sustain(.4)
+  .room(.78).size(.85)
+  .pan(sine.slow(13).range(.1, .9))
+  .gain(perlin.slow(17).range(.045, .105))
+
+// ---- GRITTY FRONT 242 × TRANCE SYNTHS (16-BAR D MINOR ARC) ---- //
+
+// 16-bar dark EBM/trance progression: D - D - Bb - A | D - D - C - A | D - D - Bb - A | D - Gm - C - A
+const roots = "<0 0 5 4 0 0 6 4 0 0 5 4 0 3 6 4>"
+
+// curated pool of locked Front 242 16th-note octave basslines (shared downbeat anchor, shifting turns)
+const bass_pat = `[
+    0 0 7 0 4 0 7 0 0 0 7 0 6 4 7 4
+  | 0 0 7 0 0 7 4 0 0 0 7 0 6 7 4 3
+  | 0 0 7 0 4 0 7 0 0 4 7 0 4 0 6 4
+  | 0 0 7 0 0 4 7 0 0 0 7 4 6 4 3 4
+]`
+
+// prime-period LFO (slow(23) vs 64-bar form -> 1,472-bar macro cycle) + semi-random DJ HPF lifts
+let bass = n(bass_pat
+    .sometimesBy(.10, x => x.add(7))
+    .add(roots))
+  .scale("D1:minor")
+  .s("sawtooth")
+  .hpf(bass_hpf)
+  .lpf(sine.slow(23).range(280, 1580)).lpq(perlin.slow(11).range(6.5, 9.5))
+  .lpenv(3.4).lpd(.09)
+  .decay(.11).sustain(0)
+  .shape(perlin.slow(13).range(.38, .54))
+  .gain("[1 .65 .92 .72]*4")
+
+// cold Front 242 robotic FM/saw counter-sequence with wide stereo panorama & dual filter drift
+const seq_pat = `[
+    0 ~ 7 ~ 4 ~ 0 ~ 6 ~ 4 ~ 2 ~ 4 ~
+  | 0 ~ 4 ~ 7 ~ 4 ~ 0 ~ 6 ~ 4 ~ ~ 2
+  | 0 ~ 7 ~ ~ 4 0 ~ 6 ~ 4 ~ 7 ~ 4 ~
+]`
+
+let seq_lead = n(seq_pat
+    .add(roots))
+  .scale("D3:minor")
+  .s("sawtooth")
+  .fm(perlin.slow(11).range(1.4, 2.8)).fmh(2)
+  .hpf(perlin.slow(15).range(160, 720))
+  .lpf(sine.slow(17).range(650, 2600)).lpq(5.5)
+  .lpenv(2.6).lpd(.08)
+  .decay(.11).sustain(0)
+  .shape(.32)
+  .delay(.28).delaytime(.352).delayfeedback(perlin.slow(13).range(.3, .46))
+  .room(.25).size(.42)
+  .pan(sine.slow(7).range(.15, .85))
+  .gain(.3)
+
+// hypnotic 16th-note dark industrial trance arpeggio (counter-rotating stereo orbit vs seq_lead)
+const arp_lpf = "<550@16 900@8 1350@8 1750@8 900 1100 1380 1750 2200 2750 3450 4300 2900@8 850@8>"
+  .mul(sine.slow(29).range(.82, 1.18))
+
+const arp_pat = `[
+    0 4 7 9 7 4 6 4 0 4 7 11 7 4 6 4
+  | 0 4 7 11 9 7 4 6 0 4 7 9 7 6 4 2
+]`
+
+let trance_arp = n(arp_pat
+    .sometimesBy(.08, x => x.add(7))
+    .add(roots))
+  .scale("D3:minor")
+  .s("supersaw")
+  .hpf(perlin.slow(17).range(180, 680))
+  .lpf(arp_lpf).lpq(4.5)
+  .lpenv(2.2).lpd(.09)
+  .decay(.12).sustain(0)
+  .shape(.24)
+  .delay(.4).delaytime(.352).delayfeedback(.46)
+  .room(.48).size(.68)
+  .pan(sine.slow(5).range(.85, .15))
+  .gain(.23)
+
+// militant industrial EBM power-fifth synth brass on peaks (3-pattern pool + pan sweep)
+const brass_pat = `[
+    ~ ~ ~ [0,4,7] ~ ~ [0,4,7] ~
+  | ~ ~ [0,4,7] ~ ~ ~ [0,4,7] ~
+  | ~ ~ ~ [0,4,7] ~ [0,4,7]?0.45 ~ [0,4,7]
+]`
+
+let brass = n(brass_pat
+    .add(roots))
+  .scale("D3:minor")
+  .s("supersaw")
+  .hpf(perlin.slow(13).range(140, 480))
+  .lpf(perlin.slow(11).range(1200, 2200)).lpq(2.8)
+  .lpenv(3.2).lpd(.14)
+  .attack(.005).decay(.18).sustain(0).release(.06)
+  .shape(.38)
+  .room(.36).size(.52)
+  .delay(.24).delaytime(.352).delayfeedback(.32)
+  .pan(perlin.slow(5).range(.2, .8))
+  .gain(.34)
+
+// gritty dark power-fifth warehouse pad underneath (follows 16-bar arc, prime slow(37) filter + slow pan drift)
+let drone = n("<[0,4] [0,4] [5,9] [4,8] [0,4] [0,4] [6,10] [4,8] [0,4] [0,4] [5,9] [4,8] [0,4] [3,7] [6,10] [4,8]>")
+  .scale("D2:minor")
+  .s("supersaw")
+  .hpf(perlin.slow(23).range(60, 220))
+  .lpf(sine.slow(37).range(240, 820)).lpq(3.2)
+  .shape(.38)
+  .attack(.35).release(1.2)
+  .pan(sine.slow(19).range(.32, .68))
+  .room(.72).size(.86)
+  .gain(.23)
+
+// ---- SEAMLESS 64-BAR INDUSTRIAL EBM × TRANCE FORM ---- //
+//  0- 3 signature opening ("sklavenmacht ... sklaven macht sklaven", full sub)
+//  4- 7 groove
+//  8-15 drive (+ snare, mechanical metal)
+// 16-23 sequence (+ seq_lead, trance_arp opening)
+// 24-31 first peak (+ brass)
+// 32-39 breakdown (dark impact + blindheit + drone + grit_bed + trance_arp + distant vox)
+// 40-47 build-up (bass, seq_lead, sk_hats, swirling riser, bars 44-47 snare roll, bar 47 beat-4 cut)
+// 48-55 main climax (dark impact + everything wide open + crisp 909 closed shimmer)
+// 56-63 DJ decompression (brass/arp drop 56, snare/metal/lead drop 60 -> seamless wrap to 0!)
+
+$: drone.seed(SEED)
+$: grit_bed.seed(SEED)
+$: kick.mask("<1@32 0@16 1@16>").seed(SEED)
+$: snare.mask("<0@8 1@24 0@16 1@12 0@4>").seed(SEED)
+$: buildup_snare.mask("<0@44 1@4 0@16>").seed(SEED)
+$: sk_hats.mask("<1@32 0@8 1@7 [1 1 1 0] 1@16>").seed(SEED)
+$: hats909.mask("<0@48 1@8 0@8>").seed(SEED)
+$: metal.mask("<0@8 1@24 0@16 1@12 0@4>").seed(SEED)
+$: crash.seed(SEED)
+$: riser.mask("<0@40 1@7 [1 1 1 0] 0@16>").seed(SEED)
+$: bass.mask("<1@32 0@8 1@7 [1 1 1 0] 1@16>").seed(SEED)
+$: seq_lead.mask("<0@16 1@16 0@8 1@7 [1 1 1 0] 1@12 0@4>").seed(SEED)
+$: trance_arp.mask("<0@16 1@40 0@8>").seed(SEED)
+$: brass.mask("<0@24 1@8 0@16 1@8 0@8>").seed(SEED)
+$: vox.mask("<1@32 0@2 1@13 0 1@16>").seed(SEED)
+$: blindheit.seed(SEED)

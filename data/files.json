@@ -18,6 +18,15 @@
     "path": "sklavenmacht-ebm-v5.strudel"
   },
   {
+    "filename": "sklavenmacht-ebm-v6.strudel",
+    "title": "Sklavenmacht EBM v6",
+    "author": "sarefo",
+    "version": "0.6",
+    "modified": "2026-12-10",
+    "stage": "building",
+    "path": "sklavenmacht-ebm-v6.strudel"
+  },
+  {
     "filename": "sklavenmacht-ebm-v3.strudel",
     "title": "Sklavenmacht EBM v3",
     "author": "sarefo",
