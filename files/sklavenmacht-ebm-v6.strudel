@@ -45,10 +45,11 @@ const W = {
 const intro_sentences = `<[F@5 ~@11] [S@3 M@2 S@4 ~@7]>`.slow(2).inhabit(W)
 
 // Bars 4-63: alternating 2-bar pools for a healthy, balanced mix of
-// "sklaven macht sklaven", "sklavenmacht", "sklaven", plus occasional full combos
+// "sklaven macht sklaven", "sklavenmacht", "sklaven", "sklavenmacht macht sklaven",
+// plus occasional "sklavenmacht macht sklavenmacht"
 const body_sentences = `<
   [F@5 ~@11 | ~@4 F@5 ~@7 | S@3 M@2 S@4 ~@7 | ~@2 S@3 M@2 S@4 ~@5 | S@4 ~@12 | F@4 M@2 S@4 ~@6 | ~]
-  [~@4 S@3 M@2 S@4 ~@3 | S@3 ~ M@2 ~ S@4 ~@5 | ~@2 F@5 ~@9 | ~@6 S@4 ~@6 | ~@2 S@4 ~@10 | F@4 M@2 F@5 ~@5 | ~]
+  [~@4 S@3 M@2 S@4 ~@3 | S@3 ~ M@2 ~ S@4 ~@5 | ~@2 F@5 ~@9 | ~@6 S@4 ~@6 | ~@2 S@4 ~@10 | ~@2 F@4 M@2 S@4 ~@4 | F@4 M@2 F@5 ~@5 | ~]
 >`.slow(2).inhabit(W)
 
 const sentences = arrange(
