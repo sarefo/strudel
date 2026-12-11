@@ -61,7 +61,7 @@
       <div class="topbar-group action-group">
         <span id="draftBadge" class="draft-badge hidden" title="Unsaved local draft stored in this browser">● Draft</span>
         <button id="revertBtn" class="btn btn-subtle btn-sm hidden" title="Discard local draft and revert to saved version">Revert</button>
-        <button id="bakeAllBtn" class="btn btn-accent" title="Write all live mixer tweaks into the .strudel code (resets trim knobs to 100%; click ↑ Push to save to GitHub)">Bake All</button>
+        <button id="bakeAllBtn" class="btn btn-accent" title="Write all live mixer tweaks & track order into the .strudel code (resets trim knobs to 100%; ↑ Push also auto-bakes)">Bake All</button>
         <button id="resetAllBtn" class="btn btn-subtle" title="Reset all live overrides back to code defaults">Reset</button>
         <button id="pushGithubBtn" class="btn btn-github" title="Commit & push changes directly to GitHub (Ctrl+S when connected)">↑ GitHub</button>
         <button id="saveBtn" class="btn btn-subtle" title="Save or download .strudel file locally">Save</button>
@@ -192,9 +192,12 @@
           <span id="ghTargetRepo" class="gh-target-repo">sarefo/strudel@main</span>
         </div>
 
-        <div id="ghUnbakedBanner" class="gh-banner warn hidden">
-          <span>You have unbaked live mixer tweaks (VOL/LPF/HPF/REV/Sound).</span>
-          <button id="ghBakeFirstBtn" class="btn btn-accent btn-sm">Bake All First</button>
+        <div id="ghUnbakedBanner" class="gh-banner info hidden">
+          <label class="gh-checkbox gh-autobake-check">
+            <input id="ghAutoBakeCheck" type="checkbox" checked />
+            <span><strong>Auto-bake live tweaks before pushing</strong></span>
+          </label>
+          <div id="ghUnbakedSummary" class="gh-unbaked-summary"></div>
         </div>
 
         <div id="ghConflictBanner" class="gh-banner error hidden">

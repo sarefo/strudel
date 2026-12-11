@@ -1840,6 +1840,32 @@ html, body {
   font-size: 11.5px;
 }
 
+.gh-banner.info {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  color: #e0f2fe;
+}
+
+.gh-autobake-check {
+  color: #e0f2fe;
+  font-size: 12px;
+}
+
+.gh-unbaked-summary {
+  padding-left: 20px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.gh-unbaked-mute-warn {
+  color: #fde68a;
+}
+
 .gh-banner.warn {
   background: var(--amber-soft);
   border: 1px solid rgba(251, 191, 36, 0.45);

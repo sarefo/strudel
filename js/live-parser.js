@@ -1410,3 +1410,57 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
 
   return { code: updated, changes };
 }
+
+/**
+ * Reorder labeled `$:` voice statements in `.strudel` source code to match `orderedVoiceNames`.
+ * Uses exact span slot-permutation so upstream `const`/`let` definitions, comments, and formatting
+ * stay intact. Only applies to multi-voice `$:` files (not `arrange()` or single-pattern files).
+ * Returns `{ code, changed: boolean }`.
+ */
+export function reorderVoicesInCode(code, parsed, orderedVoiceNames) {
+  if (!parsed?.isMultiVoice || parsed.isArrangeMultiVoice) {
+    return { code, changed: false };
+  }
+  const origVoices = parsed.voices || [];
+  if (origVoices.length < 2 || !Array.isArray(orderedVoiceNames) || !orderedVoiceNames.length) {
+    return { code, changed: false };
+  }
+
+  const byName = new Map(origVoices.map((v) => [v.name, v]));
+  const desiredVoices = [];
+  const seen = new Set();
+  for (const name of orderedVoiceNames) {
+    const v = byName.get(name);
+    if (v && !seen.has(name)) {
+      seen.add(name);
+      desiredVoices.push(v);
+    }
+  }
+  // Safety: never drop any voice missing from orderedVoiceNames
+  for (const v of origVoices) {
+    if (!seen.has(v.name)) {
+      seen.add(v.name);
+      desiredVoices.push(v);
+    }
+  }
+
+  const unchanged = desiredVoices.every((v, idx) => v.name === origVoices[idx].name);
+  if (unchanged) {
+    return { code, changed: false };
+  }
+
+  // Slot-permute voice statements from highest offset to lowest so earlier offsets remain exact
+  const edits = origVoices
+    .map((slot, idx) => ({
+      start: slot.start,
+      end: slot.end,
+      text: code.slice(desiredVoices[idx].start, desiredVoices[idx].end),
+    }))
+    .sort((a, b) => b.start - a.start);
+
+  let updated = code;
+  for (const e of edits) {
+    updated = updated.slice(0, e.start) + e.text + updated.slice(e.end);
+  }
+  return { code: updated, changed: true };
+}

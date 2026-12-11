@@ -6,6 +6,7 @@ import {
   getFocusedVoiceBlocks,
   applyFocusedBlocks,
   bakeVoiceOverridesToCode,
+  reorderVoicesInCode,
 } from './live-parser.js';
 import {
   StrudelLiveEngine,
@@ -97,7 +98,8 @@ const el = {
   ghTargetPath: document.getElementById('ghTargetPath'),
   ghTargetRepo: document.getElementById('ghTargetRepo'),
   ghUnbakedBanner: document.getElementById('ghUnbakedBanner'),
-  ghBakeFirstBtn: document.getElementById('ghBakeFirstBtn'),
+  ghAutoBakeCheck: document.getElementById('ghAutoBakeCheck'),
+  ghUnbakedSummary: document.getElementById('ghUnbakedSummary'),
   ghConflictBanner: document.getElementById('ghConflictBanner'),
   ghConflictText: document.getElementById('ghConflictText'),
   ghReloadRemoteBtn: document.getElementById('ghReloadRemoteBtn'),
@@ -175,6 +177,7 @@ const sampleBrowser = createSampleBrowser({
     ov.n = n ?? null;
     renderVoiceList();
     drawAllTimelines();
+    syncDraftAndGitHubUI();
     const snip = formatStrudelSnippet({ s: sound, bank: bank === '__none__' ? '' : bank, n });
     showToast(`Live swap ${voice.name} → ${snip}`);
   },
@@ -185,6 +188,7 @@ const sampleBrowser = createSampleBrowser({
     ov.n = null;
     renderVoiceList();
     drawAllTimelines();
+    syncDraftAndGitHubUI();
     showToast(`Cleared live sound swap on ${voice.name}`);
   },
   onBakeSelected: () => bakeVoices([state.selectedVoiceIdx]),
@@ -246,6 +250,14 @@ function saveVoiceOrder() {
   if (!key) return;
   try {
     localStorage.setItem(key, JSON.stringify(state.voiceOrder));
+  } catch { /* ignore */ }
+}
+
+function clearSavedVoiceOrder() {
+  const key = getOrderStorageKey();
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
   } catch { /* ignore */ }
 }
 
@@ -504,7 +516,12 @@ async function loadTrack(fileObj) {
 
 // ---------- Code Evaluation & Analysis ----------
 async function evaluateCurrentCode({ autostart = false, preserveOverrides = true } = {}) {
+  const prevSelectedName = state.parsed?.voices?.[state.selectedVoiceIdx]?.name || null;
   state.parsed = parseStrudelFile(state.code);
+  if (prevSelectedName) {
+    const nextIdx = state.parsed.voices.findIndex((v) => v.name === prevSelectedName);
+    if (nextIdx !== -1) state.selectedVoiceIdx = nextIdx;
+  }
   setStatus('Evaluating…', 'busy');
 
   const res = await engine.evaluateCode(state.code, state.parsed, {
@@ -683,6 +700,7 @@ function renderVoiceList() {
       saveVoiceOrder();
       renderVoiceList();
       drawAllTimelines();
+      syncDraftAndGitHubUI();
     });
 
     // Left mixer strip
@@ -735,6 +753,7 @@ function renderVoiceList() {
       ov.muted = !ov.muted;
       muteBtn.classList.toggle('active', ov.muted);
       row.classList.toggle('is-muted', ov.muted);
+      syncDraftAndGitHubUI();
     });
 
     const soloBtn = document.createElement('button');
@@ -774,12 +793,14 @@ function renderVoiceList() {
         ov.gainMul = val;
         setDisp(`${Math.round(val * 100)}%`);
         setMod(Math.abs(val - 1) > 0.01);
+        syncDraftAndGitHubUI();
       },
       onReset: (setVal, setDisp, setMod) => {
         ov.gainMul = 1.0;
         setVal(1.0);
         setDisp('100%');
         setMod(false);
+        syncDraftAndGitHubUI();
       },
     });
 
@@ -799,12 +820,14 @@ function renderVoiceList() {
         ov.lpf = hz;
         setDisp(formatHz(hz));
         setMod(true);
+        syncDraftAndGitHubUI();
       },
       onReset: (setVal, setDisp, setMod) => {
         ov.lpf = null;
         setVal(1);
         setDisp('AUTO');
         setMod(false);
+        syncDraftAndGitHubUI();
       },
     });
 
@@ -824,12 +847,14 @@ function renderVoiceList() {
         ov.hpf = hz;
         setDisp(formatHz(hz));
         setMod(true);
+        syncDraftAndGitHubUI();
       },
       onReset: (setVal, setDisp, setMod) => {
         ov.hpf = null;
         setVal(0);
         setDisp('AUTO');
         setMod(false);
+        syncDraftAndGitHubUI();
       },
     });
 
@@ -847,12 +872,14 @@ function renderVoiceList() {
         ov.room = val;
         setDisp(`${Math.round(val * 100)}%`);
         setMod(true);
+        syncDraftAndGitHubUI();
       },
       onReset: (setVal, setDisp, setMod) => {
         ov.room = null;
         setVal(v.hints?.room ?? 0.25);
         setDisp('AUTO');
         setMod(false);
+        syncDraftAndGitHubUI();
       },
     });
 
@@ -869,6 +896,7 @@ function renderVoiceList() {
       ov.n = null;
       soundSel.classList.toggle('modified', Boolean(ov.sound));
       sampleBrowser.refreshVoiceContext();
+      syncDraftAndGitHubUI();
     });
 
     const browseBtn = document.createElement('button');
@@ -1497,8 +1525,9 @@ function updateSeedUI() {
 }
 
 // ---------- Bake, Save, Copy, Open in strudel.cc ----------
-function bakeVoices(indices) {
-  if (!state.parsed) return;
+function bakeVoices(indices, { includeOrder = false, silent = false } = {}) {
+  if (!state.parsed) return { baked: false, changes: [] };
+  const selectedName = state.parsed.voices[state.selectedVoiceIdx]?.name || null;
   let nextCode = state.code;
   const allChanges = [];
 
@@ -1520,18 +1549,42 @@ function bakeVoices(indices) {
     }
   }
 
+  // Optionally bake custom `$:` track order into the file as well
+  let orderBaked = false;
+  if (includeOrder && state.voiceOrder.length > 1) {
+    const parsedForOrder = parseStrudelFile(nextCode);
+    const { code: reordered, changed } = reorderVoicesInCode(nextCode, parsedForOrder, state.voiceOrder);
+    if (changed) {
+      nextCode = reordered;
+      orderBaked = true;
+      allChanges.push('track order');
+    }
+  }
+
   if (!allChanges.length) {
-    showToast('No live tweaks to bake');
-    return;
+    if (!silent) showToast('No live tweaks to bake');
+    return { baked: false, changes: [] };
   }
 
   pushUndo(state.code);
   state.code = nextCode;
+  state.parsed = parseStrudelFile(state.code);
+  if (selectedName) {
+    const newIdx = state.parsed.voices.findIndex((v) => v.name === selectedName);
+    if (newIdx !== -1) state.selectedVoiceIdx = newIdx;
+  }
+  if (orderBaked) {
+    state.voiceOrder = state.parsed.voices.map((v) => v.name);
+    clearSavedVoiceOrder();
+  }
   setFullEditorCode(state.code);
   scheduleDraftSave(true);
   evaluateCurrentCode({ autostart: false, preserveOverrides: true });
-  const pushHint = hasGitHubToken() ? ' — click ↑ Push to save to GitHub' : '';
-  showToast(`Baked into code (trim reset to 100%): ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}${pushHint}`);
+  if (!silent) {
+    const pushHint = hasGitHubToken() ? ' — click ↑ Push to save to GitHub' : '';
+    showToast(`Baked into code (trim reset to 100%): ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}${pushHint}`);
+  }
+  return { baked: true, changes: allChanges };
 }
 
 // ---------- Local Drafts & Direct GitHub Push (Options 1 + 3) ----------
@@ -1542,18 +1595,56 @@ function isCodeDirtyFromRepo() {
   return Boolean(state.currentFile && state.serverCode !== '' && state.code !== state.serverCode);
 }
 
-function hasUnbakedLiveTweaks() {
+function hasCustomTrackOrder() {
+  if (!state.parsed?.isMultiVoice || state.parsed.isArrangeMultiVoice) return false;
+  const voices = state.parsed.voices || [];
+  if (voices.length < 2 || !state.voiceOrder.length) return false;
+  const fileNames = voices.map((v) => v.name);
+  const effective = state.voiceOrder.filter((n) => fileNames.includes(n));
+  for (const n of fileNames) {
+    if (!effective.includes(n)) effective.push(n);
+  }
+  return effective.some((n, i) => n !== fileNames[i]);
+}
+
+function summarizeUnbakedChanges() {
   const voices = state.parsed?.voices || [];
+  const items = [];
+  const mutedNames = [];
+
   for (const v of voices) {
     const ov = engine.overrides.get(v.name);
     if (!ov) continue;
-    if (Math.abs((ov.gainMul ?? 1) - 1) > 0.01) return true;
-    if (ov.lpf != null || ov.hpf != null || ov.room != null || ov.delay != null) return true;
-    if (ov.sound || (ov.bank && ov.bank !== '') || ov.n != null) return true;
-    if (ov.transpose && ov.transpose !== 0) return true;
-    if (!v.isSinglePattern && !v.isArrangeVoice && Boolean(ov.muted) !== Boolean(v.initiallyMuted)) return true;
+    const parts = [];
+    if (Math.abs((ov.gainMul ?? 1) - 1) > 0.01) parts.push(`VOL ${Math.round(ov.gainMul * 100)}%`);
+    if (ov.lpf != null) parts.push(`LPF ${formatHz(ov.lpf)}`);
+    if (ov.hpf != null) parts.push(`HPF ${formatHz(ov.hpf)}`);
+    if (ov.room != null) parts.push(`REV ${Math.round(ov.room * 100)}%`);
+    if (ov.delay != null) parts.push(`DEL ${Math.round(ov.delay * 100)}%`);
+    if (ov.sound || (ov.bank && ov.bank !== '') || ov.n != null) parts.push('sound');
+    if (ov.transpose && ov.transpose !== 0) parts.push(`${ov.transpose > 0 ? '+' : ''}${ov.transpose}st`);
+    if (!v.isSinglePattern && !v.isArrangeVoice && Boolean(ov.muted) !== Boolean(v.initiallyMuted)) {
+      parts.push(ov.muted ? 'muted' : 'unmuted');
+      if (ov.muted) mutedNames.push(v.name);
+    }
+    if (parts.length) {
+      items.push(`${v.name} (${parts.join(', ')})`);
+    }
   }
-  return false;
+
+  const hasOrder = hasCustomTrackOrder();
+  if (hasOrder) items.push('track order');
+
+  return {
+    items,
+    mutedNames,
+    hasOrder,
+    hasAny: items.length > 0,
+  };
+}
+
+function hasUnbakedLiveTweaks() {
+  return summarizeUnbakedChanges().hasAny;
 }
 
 function refreshTrackSelectDraftMarkers() {
@@ -1567,6 +1658,8 @@ function refreshTrackSelectDraftMarkers() {
 
 function syncDraftAndGitHubUI() {
   const dirty = isCodeDirtyFromRepo();
+  const unbaked = hasUnbakedLiveTweaks();
+  const hasPushableChanges = dirty || unbaked;
   const connected = hasGitHubToken();
 
   el.draftBadge.classList.toggle('hidden', !dirty);
@@ -1575,10 +1668,10 @@ function syncDraftAndGitHubUI() {
   el.revertBtn.classList.toggle('hidden', !dirty);
 
   el.pushGithubBtn.classList.toggle('connected', connected);
-  el.pushGithubBtn.classList.toggle('has-draft', connected && dirty);
-  el.pushGithubBtn.textContent = connected ? (dirty ? '↑ Push ●' : '↑ Push') : '↑ GitHub';
+  el.pushGithubBtn.classList.toggle('has-draft', connected && hasPushableChanges);
+  el.pushGithubBtn.textContent = connected ? (hasPushableChanges ? '↑ Push ●' : '↑ Push') : '↑ GitHub';
   el.pushGithubBtn.title = connected
-    ? 'Commit & push changes directly to GitHub (Ctrl+S)'
+    ? 'Auto-bake live tweaks & push directly to GitHub (Ctrl+S)'
     : 'Connect your Fine-Grained GitHub token to push edits directly from this browser';
 
   refreshTrackSelectDraftMarkers();
@@ -1650,7 +1743,21 @@ function showGitHubModalView(mode) {
     el.ghTargetPath.textContent = filePath;
     el.ghTargetRepo.textContent = `${cfg.owner}/${cfg.repo}@${cfg.branch}`;
     el.ghCommitMsg.value = `Update ${fname} from Live Studio`;
-    el.ghUnbakedBanner.classList.toggle('hidden', !hasUnbakedLiveTweaks());
+    const summary = summarizeUnbakedChanges();
+    el.ghUnbakedBanner.classList.toggle('hidden', !summary.hasAny);
+    if (summary.hasAny) {
+      el.ghAutoBakeCheck.checked = true;
+      const preview = summary.items.slice(0, 5).join(' • ') + (summary.items.length > 5 ? ` (+${summary.items.length - 5} more)` : '');
+      el.ghUnbakedSummary.textContent = `Will bake: ${preview}`;
+      if (summary.mutedNames.length) {
+        const warn = document.createElement('div');
+        warn.className = 'gh-unbaked-mute-warn';
+        warn.textContent = `Heads-up: includes muted track(s) (${summary.mutedNames.join(', ')}) as _$:`;
+        el.ghUnbakedSummary.appendChild(warn);
+      }
+    } else {
+      el.ghUnbakedSummary.textContent = '';
+    }
     el.ghConflictBanner.classList.add('hidden');
     pendingConflictRemote = null;
     setModalStatus(el.ghPushStatus, '');
@@ -1698,6 +1805,13 @@ async function executeGitHubPush({ force = false } = {}) {
 
   const filePath = `files/${state.currentFile.path}`;
   const msg = el.ghCommitMsg.value.trim() || `Update ${state.currentFile.filename || state.currentFile.path}`;
+
+  // Auto-bake live mixer tweaks & custom track order before committing (when enabled)
+  if (!el.ghUnbakedBanner.classList.contains('hidden') && el.ghAutoBakeCheck.checked) {
+    const count = state.parsed?.voices?.length || 0;
+    bakeVoices([...Array(count).keys()], { includeOrder: true, silent: true });
+    el.ghUnbakedBanner.classList.add('hidden');
+  }
 
   el.ghConfirmPushBtn.disabled = true;
   el.ghForcePushBtn.disabled = true;
@@ -1879,7 +1993,7 @@ function bindEvents() {
   // Top action buttons
   el.bakeAllBtn.addEventListener('click', () => {
     const count = state.parsed?.voices?.length || 0;
-    bakeVoices([...Array(count).keys()]);
+    bakeVoices([...Array(count).keys()], { includeOrder: true });
   });
 
   el.resetAllBtn.addEventListener('click', () => {
@@ -1890,6 +2004,7 @@ function bindEvents() {
     el.masterGainVal.textContent = '100%';
     renderVoiceList();
     renderFocusedEditor();
+    syncDraftAndGitHubUI();
     showToast('Reset all live overrides');
   });
 
@@ -1904,12 +2019,6 @@ function bindEvents() {
 
   el.ghSwitchSetupBtn.addEventListener('click', () => showGitHubModalView('setup'));
   el.ghBackToPushBtn.addEventListener('click', () => showGitHubModalView('push'));
-
-  el.ghBakeFirstBtn.addEventListener('click', () => {
-    const count = state.parsed?.voices?.length || 0;
-    bakeVoices([...Array(count).keys()]);
-    el.ghUnbakedBanner.classList.toggle('hidden', !hasUnbakedLiveTweaks());
-  });
 
   el.ghConfirmPushBtn.addEventListener('click', () => executeGitHubPush({ force: false }));
   el.ghForcePushBtn.addEventListener('click', () => executeGitHubPush({ force: true }));
@@ -2180,6 +2289,7 @@ function bindEvents() {
     const val = parseFloat(el.focusedDelay.value);
     engine.getOverride(v.name).delay = val;
     el.focusedDelayVal.textContent = `${Math.round(val * 100)}%`;
+    syncDraftAndGitHubUI();
   });
   el.focusedDelay.addEventListener('dblclick', () => {
     const v = state.parsed?.voices?.[state.selectedVoiceIdx];
@@ -2187,12 +2297,14 @@ function bindEvents() {
     engine.getOverride(v.name).delay = null;
     el.focusedDelay.value = v.hints?.delay ?? 0;
     el.focusedDelayVal.textContent = 'AUTO';
+    syncDraftAndGitHubUI();
   });
 
   el.focusedTranspose.addEventListener('change', () => {
     const v = state.parsed?.voices?.[state.selectedVoiceIdx];
     if (!v) return;
     engine.getOverride(v.name).transpose = parseInt(el.focusedTranspose.value, 10) || 0;
+    syncDraftAndGitHubUI();
   });
 
   el.bakeVoiceBtn.addEventListener('click', () => {
@@ -2205,6 +2317,7 @@ function bindEvents() {
     engine.resetVoiceOverride(v.name, v);
     renderVoiceList();
     renderFocusedEditor();
+    syncDraftAndGitHubUI();
     showToast(`Reset ${v.name}`);
   });
 
