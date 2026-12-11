@@ -164,6 +164,7 @@ const voiceRowRefs = new Map();
 const engine = new StrudelLiveEngine({
   onStatus: (msg, level) => setStatus(msg, level),
   onPlayState: (playing) => updatePlayButton(playing),
+  onLoadingState: (loading) => updatePlayButton(engine.playing, loading),
 });
 
 const sampleBrowser = createSampleBrowser({
@@ -175,6 +176,13 @@ const sampleBrowser = createSampleBrowser({
     ov.sound = sound || '';
     ov.bank = bank || '';
     ov.n = n ?? null;
+    if (engine.booted) {
+      const targetS = ov.sound || voice.hints?.sound || '';
+      const targetBank = ov.bank === '__none__' ? '' : (ov.bank || voice.hints?.bank || '');
+      if (targetS) {
+        engine.preloadSoundSpec({ s: targetS, bank: targetBank, n: ov.n }).catch(() => {});
+      }
+    }
     renderVoiceList();
     drawAllTimelines();
     syncDraftAndGitHubUI();
@@ -361,13 +369,18 @@ function setStatus(msg, level = '') {
   el.evalStatus.title = msg;
 }
 
-function updatePlayButton(playing) {
+function updatePlayButton(playing, loading = false) {
   if (playing) {
     el.playBtn.textContent = '⏸ Pause';
     el.playBtn.classList.add('playing');
+    el.playBtn.classList.remove('loading');
+  } else if (loading) {
+    el.playBtn.textContent = '⏳ Loading…';
+    el.playBtn.classList.remove('playing');
+    el.playBtn.classList.add('loading');
   } else {
     el.playBtn.textContent = '▶ Play';
-    el.playBtn.classList.remove('playing');
+    el.playBtn.classList.remove('playing', 'loading');
   }
 }
 
@@ -422,8 +435,7 @@ async function loadTrackList() {
 
 async function loadTrack(fileObj) {
   if (!fileObj) return;
-  const wasPlaying = engine.playing;
-  if (wasPlaying) engine.stop();
+  if (engine.playing || engine.starting) engine.stop();
 
   state.currentFile = fileObj;
   state.fileHandle = null;
@@ -477,6 +489,7 @@ async function loadTrack(fileObj) {
     engine.cpm = state.parsed.tempo.cpm || bpm / 4;
 
     state.horizonBars = state.parsed.suggestedBars || 64;
+    engine.horizonBars = state.horizonBars;
     el.horizonSelect.value = String(state.horizonBars);
     engine.setLoop(false, 0, Math.min(16, state.horizonBars));
     syncLoopUI();
@@ -527,6 +540,7 @@ async function evaluateCurrentCode({ autostart = false, preserveOverrides = true
   const res = await engine.evaluateCode(state.code, state.parsed, {
     autostart,
     preserveOverrides,
+    horizonBars: state.horizonBars,
   });
 
   if (!res.ok) {
@@ -551,7 +565,8 @@ async function evaluateCurrentCode({ autostart = false, preserveOverrides = true
   renderVoiceList();
   renderFocusedEditor();
 
-  setStatus(`✓ ${res.voices.length} tracks • ${res.elapsedMs}ms`, 'ok');
+  const sampleNote = res.preloadedCount > 0 ? ` • ${res.preloadedCount} samples ready` : '';
+  setStatus(`✓ ${res.voices.length} tracks • ${res.elapsedMs}ms${sampleNote}`, 'ok');
 
   // Instant (<50ms) compiled arrangement overview — zero audio hiccups!
   runFastArrangementAnalysis();
@@ -894,6 +909,9 @@ function renderVoiceList() {
       ov.sound = soundSel.value;
       ov.bank = '';
       ov.n = null;
+      if (engine.booted && ov.sound) {
+        engine.preloadSoundSpec({ s: ov.sound }).catch(() => {});
+      }
       soundSel.classList.toggle('modified', Boolean(ov.sound));
       sampleBrowser.refreshVoiceContext();
       syncDraftAndGitHubUI();
@@ -1914,11 +1932,14 @@ function bindEvents() {
   el.playBtn.addEventListener('click', async () => {
     if (engine.playing) {
       engine.pause();
+    } else if (engine.starting) {
+      // Already booting / preloading samples; ignore duplicate Play click (Stop cancels)
+      return;
     } else {
       if (!engine.voices.length || state.dirtyEval) {
         await evaluateCurrentCode({ autostart: true, preserveOverrides: true });
       } else {
-        await engine.start();
+        await engine.start({ horizonBars: state.horizonBars });
       }
     }
   });
@@ -2110,6 +2131,7 @@ function bindEvents() {
   // Horizon & Loop controls
   el.horizonSelect.addEventListener('change', () => {
     state.horizonBars = parseInt(el.horizonSelect.value, 10) || 64;
+    engine.horizonBars = state.horizonBars;
     if (engine.voices.length) runFastArrangementAnalysis();
     else {
       populateEstimatedTimelines();

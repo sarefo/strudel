@@ -443,6 +443,381 @@ export function parseSampleCatalogFromManifests({
   };
 }
 
+// ---------- Sample Preloading Helpers (pure, testable in Node) ----------
+
+const PURE_SYNTH_RE =
+  /^(?:sine|triangle|sawtooth|saw|square|supersaw|pulse|sbd|pink|white|brown|crackle|zzfx)$/i;
+
+export function normalizeSampleUrl(url) {
+  return typeof url === 'string' ? url.replace('#', '%23') : '';
+}
+
+function parseNoteToMidiFallback(noteVal) {
+  if (typeof noteVal === 'number' && Number.isFinite(noteVal)) return noteVal;
+  if (typeof noteVal !== 'string') return 36;
+  const m = noteVal.trim().match(/^([a-gA-G][#b]?)(-?\d+)$/);
+  if (!m) return 36;
+  const pc = NOTE_TO_SEMI[m[1].toLowerCase()];
+  if (pc === undefined) return 36;
+  return (parseInt(m[2], 10) + 1) * 12 + pc;
+}
+
+/**
+ * Resolve the exact sample URL & index for a hap value against a superdough sample entry.
+ * Mirrors superdough's `getSampleInfo` / `Rv()` behavior, delegating to `getSampleInfoFn` when available.
+ */
+export function resolveHapSampleInfo(val, soundKey, samplesData, getSampleInfoFn = null) {
+  if (!samplesData) return null;
+  const lookupVal = { ...val, s: soundKey };
+  if (typeof getSampleInfoFn === 'function') {
+    try {
+      const info = getSampleInfoFn(lookupVal, samplesData);
+      if (info && typeof info.url === 'string' && info.url) {
+        return {
+          url: info.url,
+          normalizedUrl: normalizeSampleUrl(info.url),
+          index: Number.isFinite(info.index) ? info.index : 0,
+          label: info.label || `${soundKey}:${info.index ?? 0}`,
+          soundKey,
+        };
+      }
+    } catch {
+      // Fall through to pure resolver
+    }
+  }
+
+  const rawN = Number(val?.n ?? 0);
+  const safeN = Number.isFinite(rawN) ? Math.round(rawN) : 0;
+
+  if (Array.isArray(samplesData) && samplesData.length > 0) {
+    const idx = ((safeN % samplesData.length) + samplesData.length) % samplesData.length;
+    const url = samplesData[idx];
+    if (typeof url !== 'string' || !url) return null;
+    return {
+      url,
+      normalizedUrl: normalizeSampleUrl(url),
+      index: idx,
+      label: `${soundKey}:${idx}`,
+      soundKey,
+    };
+  }
+
+  if (typeof samplesData === 'object') {
+    const keys = Object.keys(samplesData).filter((k) => !k.startsWith('_'));
+    if (!keys.length) return null;
+    const targetMidi = parseNoteToMidiFallback(val?.note);
+    let bestKey = keys[0];
+    let bestDist = Infinity;
+    for (const k of keys) {
+      const dist = Math.abs(parseNoteToMidiFallback(k) - targetMidi);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestKey = k;
+      }
+    }
+    const list = Array.isArray(samplesData[bestKey]) ? samplesData[bestKey] : [samplesData[bestKey]];
+    if (!list.length) return null;
+    const idx = ((safeN % list.length) + list.length) % list.length;
+    const url = list[idx];
+    if (typeof url !== 'string' || !url) return null;
+    return {
+      url,
+      normalizedUrl: normalizeSampleUrl(url),
+      index: idx,
+      label: `${soundKey}:${idx}`,
+      soundKey,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Collect sample URLs and soundfont specs referenced by a list of hap values.
+ */
+export function collectTargetsFromValues(
+  values,
+  { getSound, getSampleInfo = null, urlMap = new Map(), soundfontMap = new Map(), observedBySoundKey = new Map() } = {},
+) {
+  let hasNonSynth = false;
+  let needsSoundfonts = false;
+
+  const addSampleTarget = (info) => {
+    if (!info || !info.normalizedUrl) return;
+    if (!urlMap.has(info.normalizedUrl)) {
+      urlMap.set(info.normalizedUrl, info);
+    }
+  };
+
+  for (const val of values) {
+    if (!val || typeof val !== 'object') continue;
+
+    // Optional convolution reverb impulse response sample (.ir("..."))
+    if (typeof val.ir === 'string' && val.ir) {
+      const irSound = typeof getSound === 'function' ? getSound(val.ir) : null;
+      const irSamples = irSound?.data?.samples;
+      if (irSamples) {
+        hasNonSynth = true;
+        const irList = Array.isArray(irSamples) ? irSamples : Object.values(irSamples).flat();
+        if (irList.length) {
+          const rawI = Number(val.i ?? 0);
+          const idx = Number.isFinite(rawI)
+            ? ((Math.round(rawI) % irList.length) + irList.length) % irList.length
+            : 0;
+          const url = irList[idx];
+          if (typeof url === 'string' && url) {
+            addSampleTarget({
+              url,
+              normalizedUrl: normalizeSampleUrl(url),
+              index: idx,
+              label: `${val.ir}:${idx}`,
+              soundKey: val.ir,
+            });
+          }
+        }
+      }
+    }
+
+    const rawS = val.s ?? val.sound;
+    if (typeof rawS !== 'string') continue;
+    const trimmed = rawS.trim();
+    if (!trimmed || trimmed === '-' || trimmed === '~' || trimmed === '_') continue;
+
+    const bank = typeof val.bank === 'string' && val.bank ? val.bank : '';
+    const soundKey = bank ? `${bank}_${trimmed}` : trimmed;
+    const sound = typeof getSound === 'function' ? getSound(soundKey) : null;
+
+    if (!sound) {
+      if (soundKey.toLowerCase().startsWith('gm_')) {
+        hasNonSynth = true;
+        needsSoundfonts = true;
+      } else if (!PURE_SYNTH_RE.test(soundKey)) {
+        hasNonSynth = true;
+      }
+      continue;
+    }
+
+    const data = sound.data || {};
+    if (data.type === 'soundfont' || Array.isArray(data.fonts)) {
+      hasNonSynth = true;
+      const fonts = Array.isArray(data.fonts) ? data.fonts : [];
+      if (fonts.length) {
+        const rawN = Number(val.n ?? 0);
+        const idx = Number.isFinite(rawN)
+          ? ((Math.round(rawN) % fonts.length) + fonts.length) % fonts.length
+          : 0;
+        const font = fonts[idx];
+        const noteKey = val.note !== undefined ? String(val.note) : 'c3';
+        const sfId = `${font}@${noteKey}`;
+        if (!soundfontMap.has(sfId)) {
+          soundfontMap.set(sfId, { sfId, soundKey, font, val: { ...val, s: soundKey } });
+        }
+      }
+      continue;
+    }
+
+    if (data.type === 'sample' || data.samples) {
+      hasNonSynth = true;
+      const info = resolveHapSampleInfo(val, soundKey, data.samples, getSampleInfo);
+      if (info) {
+        addSampleTarget(info);
+        if (Array.isArray(data.samples)) {
+          let obs = observedBySoundKey.get(soundKey);
+          if (!obs) {
+            obs = { samples: data.samples, indices: new Set() };
+            observedBySoundKey.set(soundKey, obs);
+          }
+          obs.indices.add(info.index);
+        }
+      }
+    }
+  }
+
+  return { hasNonSynth, needsSoundfonts };
+}
+
+/**
+ * Expand small multi-take sample folders (<= 12 files, e.g. sklavenmacht, russian, numbers)
+ * whenever the song uses 2+ distinct takes from that folder, so randomized or later-bar takes
+ * are guaranteed ready before playback starts.
+ */
+export function expandMultiTakeFolders(urlMap, observedBySoundKey, maxFolderSize = 12) {
+  for (const [soundKey, { samples, indices }] of observedBySoundKey.entries()) {
+    if (!Array.isArray(samples)) continue;
+    if (samples.length < 2 || samples.length > maxFolderSize) continue;
+    if (indices.size < 2) continue;
+    for (let i = 0; i < samples.length; i++) {
+      const url = samples[i];
+      if (typeof url !== 'string' || !url) continue;
+      const normalizedUrl = normalizeSampleUrl(url);
+      if (!urlMap.has(normalizedUrl)) {
+        urlMap.set(normalizedUrl, {
+          url,
+          normalizedUrl,
+          index: i,
+          label: `${soundKey}:${i}`,
+          soundKey,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Fast Phase-1 probe of compiled voices to discover all samples needed at and across the song
+ * BEFORE playback begins. Runs in ~20-60ms even on 16-voice arrangements.
+ */
+export function collectSampleTargetsFromVoices(
+  voices,
+  {
+    getSound,
+    getSampleInfo = null,
+    getOverride = null,
+    master = { gainMul: 1, djFilter: 0 },
+    startBar = 0,
+    horizonBars = 64,
+  } = {},
+) {
+  const urlMap = new Map();
+  const soundfontMap = new Map();
+  const observedBySoundKey = new Map();
+  const sampleVoiceNames = new Set();
+  const emptyVoiceNames = new Set();
+  let needsSoundfonts = false;
+
+  const safeStart = Math.max(0, Math.floor(Number(startBar) || 0));
+  const scanLimit = Math.max(64, Math.min(128, Math.ceil(Number(horizonBars) || 64)));
+  const singleVoice = voices.length === 1;
+
+  const queryOnsets = (pat, b0, b1) => {
+    if (!pat || typeof pat.queryArc !== 'function') return [];
+    try {
+      return pat.queryArc(b0, b1).filter((h) => h.whole && h.hasOnset());
+    } catch {
+      return [];
+    }
+  };
+
+  for (const v of voices) {
+    const ov = typeof getOverride === 'function' ? getOverride(v.name) : null;
+    const toValues = (haps) =>
+      haps.map((h) => (ov ? applyLiveOverridesToValue(h.value, ov, master) : h.value));
+
+    let haps = queryOnsets(v.pattern, safeStart, safeStart + 1);
+    let foundInitial = haps.length > 0;
+    let voiceNonSynth = false;
+
+    if (foundInitial) {
+      const res = collectTargetsFromValues(toValues(haps), {
+        getSound,
+        getSampleInfo,
+        urlMap,
+        soundfontMap,
+        observedBySoundKey,
+      });
+      voiceNonSynth = voiceNonSynth || res.hasNonSynth;
+      needsSoundfonts = needsSoundfonts || res.needsSoundfonts;
+
+      // Probe 3 more bars for sample voices (catches multi-bar phrases & randomized take pools like vox)
+      if (voiceNonSynth || singleVoice) {
+        const more = queryOnsets(v.pattern, safeStart + 1, safeStart + 4);
+        if (more.length) {
+          const res2 = collectTargetsFromValues(toValues(more), {
+            getSound,
+            getSampleInfo,
+            urlMap,
+            soundfontMap,
+            observedBySoundKey,
+          });
+          voiceNonSynth = voiceNonSynth || res2.hasNonSynth;
+          needsSoundfonts = needsSoundfonts || res2.needsSoundfonts;
+        }
+      }
+
+      // For a single non-decomposed arrange() voice, also probe sparse checkpoints across the song
+      if (singleVoice) {
+        for (let b = 8; b < scanLimit; b += 8) {
+          const cp = queryOnsets(v.pattern, b, b + 1);
+          if (cp.length) {
+            const resCp = collectTargetsFromValues(toValues(cp), {
+              getSound,
+              getSampleInfo,
+              urlMap,
+              soundfontMap,
+              observedBySoundKey,
+            });
+            voiceNonSynth = voiceNonSynth || resCp.hasNonSynth;
+            needsSoundfonts = needsSoundfonts || resCp.needsSoundfonts;
+          }
+        }
+      }
+    } else {
+      // Voice is silent at startBar (e.g. masked until bar 8/48, or .struct() at bar 32)
+      let probeHaps = [];
+      if (v.unmaskedPattern) {
+        probeHaps = queryOnsets(v.unmaskedPattern, 0, 2);
+      }
+      if (!probeHaps.length) {
+        const tStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        for (let b = 0; b < scanLimit; b++) {
+          if (b === safeStart) continue;
+          const bh = queryOnsets(v.pattern, b, b + 1);
+          if (bh.length) {
+            probeHaps = bh;
+            break;
+          }
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (now - tStart > 25) break;
+        }
+      }
+      if (probeHaps.length) {
+        const res = collectTargetsFromValues(toValues(probeHaps), {
+          getSound,
+          getSampleInfo,
+          urlMap,
+          soundfontMap,
+          observedBySoundKey,
+        });
+        voiceNonSynth = voiceNonSynth || res.hasNonSynth;
+        needsSoundfonts = needsSoundfonts || res.needsSoundfonts;
+      } else {
+        emptyVoiceNames.add(v.name);
+      }
+    }
+
+    // If an explicit live sound swap is set on this voice, ensure its target is included even if silent
+    if (ov && (ov.sound || (ov.bank && ov.bank !== '__none__'))) {
+      const synthVal = {};
+      if (ov.sound) synthVal.s = ov.sound;
+      if (ov.bank && ov.bank !== '__none__') synthVal.bank = ov.bank;
+      if (ov.n != null) synthVal.n = ov.n;
+      const resOv = collectTargetsFromValues([synthVal], {
+        getSound,
+        getSampleInfo,
+        urlMap,
+        soundfontMap,
+        observedBySoundKey,
+      });
+      voiceNonSynth = voiceNonSynth || resOv.hasNonSynth;
+      needsSoundfonts = needsSoundfonts || resOv.needsSoundfonts;
+    }
+
+    if (voiceNonSynth || singleVoice) {
+      sampleVoiceNames.add(v.name);
+    }
+  }
+
+  expandMultiTakeFolders(urlMap, observedBySoundKey, 12);
+
+  return {
+    urls: [...urlMap.values()],
+    soundfonts: [...soundfontMap.values()],
+    needsSoundfonts,
+    sampleVoiceNames,
+    emptyVoiceNames,
+  };
+}
+
 // ---------- Browser Live Engine ----------
 
 export const SOUND_PRESETS = [
@@ -555,6 +930,15 @@ export class StrudelLiveEngine {
     this._catalog = null;
     this._catalogPromise = null;
     this._soundfontsPromise = null;
+    this._soundfontsMod = null;
+    this._preloadedSoundfonts = new Set();
+    this._loadedSampleUrls = new Set();
+
+    // Playback startup & background preload cancellation tokens
+    this.starting = false;
+    this.horizonBars = 64;
+    this._startToken = 0;
+    this._preloadBgRunId = 0;
   }
 
   async boot() {
@@ -589,7 +973,10 @@ export class StrudelLiveEngine {
         } else {
           // Load GM soundfonts in background for gm_* tracks without blocking playback
           this._soundfontsPromise = import('https://esm.sh/@strudel/soundfonts@1.4.0')
-            .then((mod) => mod?.registerSoundfonts?.())
+            .then((mod) => {
+              this._soundfontsMod = mod || null;
+              return mod?.registerSoundfonts?.();
+            })
             .catch(() => {});
         }
         if (typeof loadSamples === 'function') {
@@ -806,6 +1193,8 @@ export class StrudelLiveEngine {
       each: window.each,
       slider: window.slider,
       sliderWithID: window.sliderWithID,
+      samples: window.samples,
+      aliasBank: window.aliasBank,
     };
 
     // Deterministic Math.random when Seed Lock is ON
@@ -906,6 +1295,41 @@ export class StrudelLiveEngine {
     const pureFn = window.pure || ((x) => x);
     window.slider = (v) => pureFn(Number(v));
     window.sliderWithID = (_id, v) => pureFn(Number(v));
+
+    // Track song-declared samples(...) and aliasBank(...) promises so manifests finish
+    // registering before we preload audio buffers and start playback.
+    if (typeof cap.saved.samples === 'function') {
+      const origSamples = cap.saved.samples;
+      window.samples = (...args) => {
+        if (args.length === 1 && typeof args[0] === 'string' && this._loadedSampleUrls.has(`samples:${args[0]}`)) {
+          return Promise.resolve();
+        }
+        const p = Promise.resolve(origSamples(...args)).then((res) => {
+          if (args.length === 1 && typeof args[0] === 'string') {
+            this._loadedSampleUrls.add(`samples:${args[0]}`);
+          }
+          return res;
+        });
+        cap.samplePromises.push(p);
+        return p;
+      };
+    }
+    if (typeof cap.saved.aliasBank === 'function') {
+      const origAlias = cap.saved.aliasBank;
+      window.aliasBank = (...args) => {
+        if (args.length === 1 && typeof args[0] === 'string' && this._loadedSampleUrls.has(`alias:${args[0]}`)) {
+          return Promise.resolve();
+        }
+        const p = Promise.resolve(origAlias(...args)).then((res) => {
+          if (args.length === 1 && typeof args[0] === 'string') {
+            this._loadedSampleUrls.add(`alias:${args[0]}`);
+          }
+          return res;
+        });
+        cap.samplePromises.push(p);
+        return p;
+      };
+    }
   }
 
   _restoreEvalHooks() {
@@ -931,6 +1355,8 @@ export class StrudelLiveEngine {
     if (s.each) window.each = s.each;
     if (s.slider) window.slider = s.slider;
     if (s.sliderWithID) window.sliderWithID = s.sliderWithID;
+    if (s.samples) window.samples = s.samples;
+    if (s.aliasBank) window.aliasBank = s.aliasBank;
     cap.saved = null;
   }
 
@@ -1038,81 +1464,343 @@ export class StrudelLiveEngine {
    * Evaluate .strudel code safely.
    * On error, previous voices keep playing without interruption.
    */
-  async evaluateCode(code, parsed, { autostart = false, preserveOverrides = true } = {}) {
-    await this.boot();
-    const t0 = performance.now();
-
-    const cap = {
-      voices: [],
-      parsedVoices: parsed?.voices || [],
-      detectedCpm: null,
-      allTransforms: [],
-      eachTransform: null,
-      preserveOverrides,
-      saved: null,
-      error: null,
-      hookCommitted: false,
-    };
-    this._captureState = cap;
+  async evaluateCode(code, parsed, { autostart = false, preserveOverrides = true, horizonBars = null } = {}) {
+    const startGuardToken = autostart ? ++this._startToken : null;
+    if (autostart) {
+      this.starting = true;
+      this.callbacks.onLoadingState?.(true);
+    }
 
     try {
-      let returnedPattern = null;
-
-      if (this.transpiler) {
-        // Direct, deterministic evaluation path (full control, never clobbers MasterPattern)
-        const isArrangeMulti = Boolean(parsed?.isArrangeMultiVoice && parsed.voices?.length > 1);
-        const transpiled = this.transpiler(code, {
-          addReturn: !isArrangeMulti,
-          emitMiniLocations: false,
-          emitWidgets: false,
-        });
-        let evalBody = transpiled.output;
-        if (isArrangeMulti) {
-          const entries = parsed.voices
-            .map((v) => `${JSON.stringify(v.name)}: (typeof ${v.name} !== "undefined" ? ${v.name} : null)`)
-            .join(', ');
-          evalBody = `${transpiled.output}\nreturn { __arrangeLeaves: { ${entries} } };`;
-        }
-        this._installEvalHooks();
-        try {
-          const fn = new Function(`"use strict"; return (async () => {\n${evalBody}\n})();`);
-          returnedPattern = await fn();
-        } finally {
-          this._restoreEvalHooks();
-        }
-        this._finalizeCapture(cap, returnedPattern);
-        await this._ensureMasterPatternScheduled(autostart);
-      } else if (this.repl && typeof this.repl.evaluate === 'function') {
-        // Fallback path via repl.evaluate + beforeEval/editPattern hooks
-        await this.repl.evaluate(code, autostart);
-        if (cap.error) throw cap.error;
-        if (!cap.hookCommitted) {
-          throw new Error('Could not intercept Strudel voices (transpiler unavailable).');
-        }
-      } else {
-        throw new Error('No Strudel transpiler or REPL evaluator available.');
+      await this.boot();
+      const t0 = performance.now();
+      if (horizonBars != null && Number.isFinite(Number(horizonBars))) {
+        this.horizonBars = Math.max(1, Number(horizonBars));
       }
 
-      if (autostart) {
-        await this.start();
-      }
-
-      const elapsedMs = Math.round(performance.now() - t0);
-      return {
-        ok: true,
-        voices: this.voices,
-        cpm: this.cpm,
-        elapsedMs,
+      const cap = {
+        voices: [],
+        parsedVoices: parsed?.voices || [],
+        detectedCpm: null,
+        allTransforms: [],
+        eachTransform: null,
+        samplePromises: [],
+        preserveOverrides,
+        saved: null,
+        error: null,
+        hookCommitted: false,
       };
+      this._captureState = cap;
+
+      try {
+        let returnedPattern = null;
+
+        if (this.transpiler) {
+          // Direct, deterministic evaluation path (full control, never clobbers MasterPattern)
+          const isArrangeMulti = Boolean(parsed?.isArrangeMultiVoice && parsed.voices?.length > 1);
+          const transpiled = this.transpiler(code, {
+            addReturn: !isArrangeMulti,
+            emitMiniLocations: false,
+            emitWidgets: false,
+          });
+          let evalBody = transpiled.output;
+          if (isArrangeMulti) {
+            const entries = parsed.voices
+              .map((v) => `${JSON.stringify(v.name)}: (typeof ${v.name} !== "undefined" ? ${v.name} : null)`)
+              .join(', ');
+            evalBody = `${transpiled.output}\nreturn { __arrangeLeaves: { ${entries} } };`;
+          }
+          this._installEvalHooks();
+          try {
+            const fn = new Function(`"use strict"; return (async () => {\n${evalBody}\n})();`);
+            returnedPattern = await fn();
+          } finally {
+            this._restoreEvalHooks();
+          }
+          if (cap.samplePromises.length) {
+            await Promise.race([
+              Promise.allSettled(cap.samplePromises),
+              new Promise((r) => setTimeout(r, 8000)),
+            ]);
+          }
+          this._finalizeCapture(cap, returnedPattern);
+          await this._ensureMasterPatternScheduled(false);
+        } else if (this.repl && typeof this.repl.evaluate === 'function') {
+          // Fallback path via repl.evaluate + beforeEval/editPattern hooks
+          await this.repl.evaluate(code, false);
+          if (cap.error) throw cap.error;
+          if (!cap.hookCommitted) {
+            throw new Error('Could not intercept Strudel voices (transpiler unavailable).');
+          }
+          if (cap.samplePromises.length) {
+            await Promise.race([
+              Promise.allSettled(cap.samplePromises),
+              new Promise((r) => setTimeout(r, 8000)),
+            ]);
+          }
+        } else {
+          throw new Error('No Strudel transpiler or REPL evaluator available.');
+        }
+
+        let preloadedCount = 0;
+        if (autostart) {
+          if (startGuardToken === this._startToken) {
+            const startRes = await this.start({ horizonBars: this.horizonBars });
+            preloadedCount = startRes?.preloadedCount || 0;
+          }
+        } else {
+          // Kick off non-blocking sample preloading right away so samples are warm before Play or next bar
+          this.preloadSongSamples({
+            startBar: Math.floor(this.getSongCycle()),
+            horizonBars: this.horizonBars,
+            reportStatus: false,
+            runBackgroundScan: true,
+          }).catch(() => {});
+        }
+
+        const elapsedMs = Math.round(performance.now() - t0);
+        return {
+          ok: true,
+          voices: this.voices,
+          cpm: this.cpm,
+          elapsedMs,
+          preloadedCount,
+        };
+      } catch (err) {
+        this._restoreEvalHooks();
+        return {
+          ok: false,
+          error: String(err?.message || err),
+          loc: err?.loc || null,
+        };
+      } finally {
+        this._captureState = null;
+      }
     } catch (err) {
-      this._restoreEvalHooks();
       return {
         ok: false,
         error: String(err?.message || err),
         loc: err?.loc || null,
       };
     } finally {
-      this._captureState = null;
+      if (autostart && startGuardToken === this._startToken) {
+        this.starting = false;
+        this.callbacks.onLoadingState?.(false);
+      }
+    }
+  }
+
+  // ---------- Sample Preloading (eliminates missed first-play audio buffers) ----------
+
+  _getAudioContextSafe() {
+    const strudelNs = window.strudel || {};
+    const getAC = window.getAudioContext || strudelNs.getAudioContext;
+    return (typeof getAC === 'function' ? getAC() : null) || this.audioContext || null;
+  }
+
+  _getPreloadFns() {
+    const strudelNs = window.strudel || {};
+    return {
+      getSound: window.getSound || strudelNs.getSound || null,
+      getSampleInfo: window.getSampleInfo || strudelNs.getSampleInfo || null,
+      getLoadedBuffer: window.getLoadedBuffer || strudelNs.getLoadedBuffer || null,
+      loadBuffer: window.loadBuffer || strudelNs.loadBuffer || null,
+    };
+  }
+
+  async _preloadSoundfontEntry(entry, ac) {
+    if (!entry?.font) return;
+    if (this._preloadedSoundfonts.has(entry.sfId)) return;
+    try {
+      if (this._soundfontsPromise) await this._soundfontsPromise;
+      const mod = this._soundfontsMod;
+      if (mod && typeof mod.getFontBufferSource === 'function' && ac) {
+        await mod.getFontBufferSource(entry.font, entry.val || { note: 'c3' }, ac);
+      } else if (mod && typeof mod.loadSoundfont === 'function') {
+        await mod.loadSoundfont(entry.font);
+      }
+      this._preloadedSoundfonts.add(entry.sfId);
+    } catch (err) {
+      console.warn(`Soundfont preload warning (${entry.font}):`, err);
+    }
+  }
+
+  /**
+   * Preload all samples and soundfonts needed by the current song before they play.
+   * Phase 1 (awaited): probes startBar..startBar+4, unmasked patterns, and first active bars of
+   *   late-entering voices (e.g. bar-32 breakdown samples), then decodes all uncached buffers in parallel.
+   * Phase 2 (background): gently scans remaining bars across horizonBars so late-bar variations
+   *   are decoded well before playback reaches them.
+   */
+  async preloadSongSamples({
+    startBar = 0,
+    horizonBars = this.horizonBars,
+    reportStatus = true,
+    runBackgroundScan = true,
+  } = {}) {
+    if (!this.voices.length) return { loadedCount: 0, totalTargets: 0 };
+
+    const { getSound, getSampleInfo, getLoadedBuffer, loadBuffer } = this._getPreloadFns();
+    const ac = this._getAudioContextSafe();
+    if (!getSound || !loadBuffer || !ac) return { loadedCount: 0, totalTargets: 0 };
+
+    let collected = collectSampleTargetsFromVoices(this.voices, {
+      getSound,
+      getSampleInfo,
+      getOverride: (name) => this.overrides.get(name) || null,
+      master: this.master,
+      startBar,
+      horizonBars,
+    });
+
+    // If the song uses GM soundfonts and registration is still in flight, wait for it then re-collect
+    if (collected.needsSoundfonts && this._soundfontsPromise) {
+      if (reportStatus) {
+        this.callbacks.onStatus?.('Loading GM soundfonts…', 'busy');
+      }
+      await this._soundfontsPromise;
+      collected = collectSampleTargetsFromVoices(this.voices, {
+        getSound,
+        getSampleInfo,
+        getOverride: (name) => this.overrides.get(name) || null,
+        master: this.master,
+        startBar,
+        horizonBars,
+      });
+    }
+
+    const uncachedUrls = collected.urls.filter(
+      (item) => !(typeof getLoadedBuffer === 'function' && getLoadedBuffer(item.normalizedUrl)),
+    );
+    const uncachedSfs = collected.soundfonts.filter((sf) => !this._preloadedSoundfonts.has(sf.sfId));
+    const totalToLoad = uncachedUrls.length + uncachedSfs.length;
+
+    let loadedCount = 0;
+    if (totalToLoad > 0) {
+      if (reportStatus) {
+        this.callbacks.onStatus?.(`Loading samples (0/${totalToLoad})…`, 'busy');
+      }
+      const onOneDone = () => {
+        loadedCount++;
+        if (reportStatus) {
+          this.callbacks.onStatus?.(`Loading samples (${loadedCount}/${totalToLoad})…`, 'busy');
+        }
+      };
+
+      const tasks = [
+        ...uncachedUrls.map((item) =>
+          Promise.resolve(loadBuffer(item.url, ac, item.label, item.index))
+            .catch((err) => console.warn(`Sample preload warning (${item.label}):`, err))
+            .finally(onOneDone),
+        ),
+        ...uncachedSfs.map((sf) => this._preloadSoundfontEntry(sf, ac).finally(onOneDone)),
+      ];
+
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise((r) => setTimeout(r, 12000)),
+      ]);
+    }
+
+    if (runBackgroundScan) {
+      const voicesToScan = new Set([...collected.sampleVoiceNames, ...collected.emptyVoiceNames]);
+      this._preloadRemainingBarsInBackground(horizonBars, voicesToScan);
+    }
+
+    return { loadedCount, totalTargets: collected.urls.length + collected.soundfonts.length };
+  }
+
+  /**
+   * Non-blocking background scan of remaining bars for sample-using voices so late-bar
+   * variations / pitches / takes are decoded long before playback reaches them.
+   */
+  async _preloadRemainingBarsInBackground(horizonBars, voiceNamesToScan) {
+    const bgRunId = ++this._preloadBgRunId;
+    if (!this.voices.length || !voiceNamesToScan || voiceNamesToScan.size === 0) return;
+
+    const { getSound, getSampleInfo, getLoadedBuffer, loadBuffer } = this._getPreloadFns();
+    const ac = this._getAudioContextSafe();
+    if (!getSound || !loadBuffer || !ac) return;
+
+    const scanLimit = Math.max(64, Math.min(128, Math.ceil(Number(horizonBars) || 64)));
+    const targetVoices = this.voices.filter((v) => voiceNamesToScan.has(v.name));
+    if (!targetVoices.length) return;
+
+    const seenUrls = new Set();
+    const seenSfs = new Set();
+
+    for (let b = 0; b < scanLimit; b++) {
+      if (bgRunId !== this._preloadBgRunId) return;
+      const t0 = performance.now();
+
+      for (const v of targetVoices) {
+        if (bgRunId !== this._preloadBgRunId) return;
+        let haps = [];
+        try {
+          haps = v.pattern.queryArc(b, b + 1).filter((h) => h.whole && h.hasOnset());
+        } catch {
+          continue;
+        }
+        if (!haps.length) continue;
+
+        const ov = this.overrides.get(v.name) || null;
+        const values = haps.map((h) => (ov ? applyLiveOverridesToValue(h.value, ov, this.master) : h.value));
+        const urlMap = new Map();
+        const sfMap = new Map();
+        collectTargetsFromValues(values, { getSound, getSampleInfo, urlMap, soundfontMap: sfMap });
+
+        for (const item of urlMap.values()) {
+          if (seenUrls.has(item.normalizedUrl)) continue;
+          seenUrls.add(item.normalizedUrl);
+          if (typeof getLoadedBuffer === 'function' && getLoadedBuffer(item.normalizedUrl)) continue;
+          Promise.resolve(loadBuffer(item.url, ac, item.label, item.index)).catch(() => {});
+        }
+        for (const sf of sfMap.values()) {
+          if (seenSfs.has(sf.sfId) || this._preloadedSoundfonts.has(sf.sfId)) continue;
+          seenSfs.add(sf.sfId);
+          this._preloadSoundfontEntry(sf, ac).catch(() => {});
+        }
+      }
+
+      const elapsed = performance.now() - t0;
+      if (elapsed > 6 || b % 2 === 1) {
+        await new Promise((r) => setTimeout(r, elapsed > 16 ? 28 : 10));
+      }
+    }
+  }
+
+  /**
+   * Immediately preload a single sound/bank/index spec (e.g. after a live mixer sound swap).
+   */
+  async preloadSoundSpec({ s, bank = '', n = null, note = null } = {}) {
+    if (!s || !this.booted) return;
+    const { getSound, getSampleInfo, getLoadedBuffer, loadBuffer } = this._getPreloadFns();
+    const ac = this._getAudioContextSafe();
+    if (!getSound || !loadBuffer || !ac) return;
+
+    const val = { s };
+    if (bank && bank !== '__none__') val.bank = bank;
+    if (n != null && Number.isFinite(Number(n))) val.n = Number(n);
+    if (note) val.note = note;
+
+    if (String(s).toLowerCase().startsWith('gm_') && this._soundfontsPromise) {
+      await this._soundfontsPromise;
+    }
+
+    const urlMap = new Map();
+    const sfMap = new Map();
+    collectTargetsFromValues([val], { getSound, getSampleInfo, urlMap, soundfontMap: sfMap });
+
+    const tasks = [];
+    for (const item of urlMap.values()) {
+      if (typeof getLoadedBuffer === 'function' && getLoadedBuffer(item.normalizedUrl)) continue;
+      tasks.push(Promise.resolve(loadBuffer(item.url, ac, item.label, item.index)).catch(() => {}));
+    }
+    for (const sf of sfMap.values()) {
+      tasks.push(this._preloadSoundfontEntry(sf, ac));
+    }
+    if (tasks.length) {
+      await Promise.allSettled(tasks);
     }
   }
 
@@ -1141,34 +1829,63 @@ export class StrudelLiveEngine {
 
   // ---------- Transport & Virtual Clock ----------
 
-  async start() {
-    await this.boot();
-    // Resume AudioContext if suspended
-    try {
-      const getAC = window.getAudioContext || window.strudel?.getAudioContext;
-      const ac = this.audioContext || (typeof getAC === 'function' ? getAC() : null);
-      if (ac && ac.state === 'suspended') {
-        await ac.resume();
-      }
-    } catch { /* ignore */ }
+  async start({ horizonBars = this.horizonBars } = {}) {
+    const token = ++this._startToken;
+    this.starting = true;
+    this.callbacks.onLoadingState?.(true);
 
-    if (this.scheduler) {
-      if (!this.scheduler.pattern && this.masterPattern) {
-        await this.scheduler.setPattern(this.masterPattern, false);
+    try {
+      await this.boot();
+      if (token !== this._startToken) return { started: false, preloadedCount: 0 };
+
+      // Resume AudioContext immediately inside the user's Play gesture before awaiting network loads
+      try {
+        const ac = this._getAudioContextSafe();
+        if (ac && ac.state === 'suspended') {
+          await ac.resume();
+        }
+      } catch { /* ignore */ }
+
+      // Ensure all needed samples are fetched & decoded BEFORE bar 0 (or current bar) is scheduled
+      const preloadRes = await this.preloadSongSamples({
+        startBar: Math.floor(this.getSongCycle()),
+        horizonBars,
+        reportStatus: true,
+        runBackgroundScan: true,
+      });
+      if (token !== this._startToken) return { started: false, preloadedCount: preloadRes.loadedCount };
+
+      if (this.scheduler) {
+        if (!this.scheduler.pattern && this.masterPattern) {
+          await this.scheduler.setPattern(this.masterPattern, false);
+        }
+        this._applyCpsToScheduler(this.cpm / 60);
+        if (!this.scheduler.started) {
+          await this.scheduler.start();
+        }
+        this.playing = true;
+      } else if (this.masterPattern && typeof this.masterPattern.play === 'function') {
+        this.masterPattern.play();
+        this.playing = true;
       }
-      this._applyCpsToScheduler(this.cpm / 60);
-      if (!this.scheduler.started) {
-        await this.scheduler.start();
+
+      if (preloadRes.loadedCount > 0) {
+        this.callbacks.onStatus?.(`✓ ${preloadRes.loadedCount} samples loaded`, 'ok');
       }
-      this.playing = true;
-    } else if (this.masterPattern && typeof this.masterPattern.play === 'function') {
-      this.masterPattern.play();
-      this.playing = true;
+      this.callbacks.onPlayState?.(true);
+      return { started: true, preloadedCount: preloadRes.loadedCount };
+    } finally {
+      if (token === this._startToken) {
+        this.starting = false;
+        this.callbacks.onLoadingState?.(false);
+      }
     }
-    this.callbacks.onPlayState?.(true);
   }
 
   stop() {
+    this._startToken++;
+    this.starting = false;
+    this.callbacks.onLoadingState?.(false);
     if (this.scheduler) {
       this.scheduler.stop();
     } else if (typeof window.hush === 'function') {
@@ -1182,6 +1899,9 @@ export class StrudelLiveEngine {
   }
 
   pause() {
+    this._startToken++;
+    this.starting = false;
+    this.callbacks.onLoadingState?.(false);
     const currentSong = this.getSongCycle();
     if (this.scheduler) {
       this.scheduler.pause();

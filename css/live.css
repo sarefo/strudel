@@ -151,6 +151,13 @@ html, body {
   color: var(--amber);
 }
 
+.btn-play.loading {
+  background: var(--amber-soft);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: var(--amber);
+  cursor: wait;
+}
+
 .btn-accent {
   background: var(--cyan-soft);
   border-color: rgba(56, 189, 248, 0.45);
