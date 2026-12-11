@@ -232,7 +232,7 @@ function setFullEditorCode(code) {
 
 async function loadRepoSamplesForAutocomplete() {
   try {
-    const res = await fetch('strudel.json');
+    const res = await fetch('strudel.json', { cache: 'no-store' });
     const json = await res.json();
     const names = Object.keys(json).filter((k) => !k.startsWith('_'));
     setRepoSampleNames(names);
@@ -241,13 +241,13 @@ async function loadRepoSamplesForAutocomplete() {
 
 function getVoiceColor(voiceName) {
   const n = String(voiceName || '').toLowerCase();
-  if (/kick|bd|snare|sd|hat|hh|oh|clap|cp|crash|metal|riser|perc|drum/.test(n)) {
+  if (/kick|bd|snare|sd|hat|hh|oh|clap|cp|crash|impact|metal|riser|perc|drum|rhythm/.test(n)) {
     return { fill: 'rgba(251, 191, 36, 0.72)', dim: 'rgba(251, 191, 36, 0.36)', top: '#fcd34d' }; // amber (drums)
   }
-  if (/vox|voc|blind|speech|russian|brazil|zaz|swing|botanik|sklaven/.test(n)) {
+  if (/vox|voc|blind|speech|numbers|russian|brazil|zaz|swing|botanik|sklaven/.test(n)) {
     return { fill: 'rgba(167, 139, 250, 0.75)', dim: 'rgba(167, 139, 250, 0.38)', top: '#c4b5fd' }; // violet (vocals/samples)
   }
-  if (/bass|sub|drone|grit|pad/.test(n)) {
+  if (/bass|sub|drone|grit|pad|crackle/.test(n)) {
     return { fill: 'rgba(52, 211, 153, 0.68)', dim: 'rgba(52, 211, 153, 0.34)', top: '#6ee7b7' }; // emerald (bass/beds)
   }
   return { fill: 'rgba(56, 189, 248, 0.74)', dim: 'rgba(56, 189, 248, 0.36)', top: '#7dd3fc' }; // cyan (synths/leads)
@@ -310,7 +310,7 @@ function updatePlayButton(playing) {
 // ---------- Track Loading ----------
 async function loadTrackList() {
   try {
-    const res = await fetch('data/files.json');
+    const res = await fetch('data/files.json', { cache: 'no-store' });
     state.files = await res.json();
     el.trackSelect.innerHTML = '';
 
@@ -371,7 +371,7 @@ async function loadTrack(fileObj) {
 
   try {
     setStatus(`Loading ${fileObj.path}…`, 'busy');
-    const res = await fetch(`files/${fileObj.path}`);
+    const res = await fetch(`files/${fileObj.path}`, { cache: 'no-store' });
     state.code = await res.text();
     state.parsed = parseStrudelFile(state.code);
 
@@ -1023,9 +1023,11 @@ function renderFocusedEditor() {
     const roleTitle =
       blk.role === 'def'
         ? `Sound & Pattern (${blk.label})`
-        : voice.isSinglePattern
-          ? 'Main Pattern'
-          : `Arrangement / Output (${voice.label}:)`;
+        : voice.isArrangeVoice
+          ? blk.label
+          : voice.isSinglePattern
+            ? 'Main Pattern'
+            : `Arrangement / Output (${voice.label}:)`;
 
     const meta = document.createElement('div');
     meta.className = 'code-block-meta';
@@ -1087,7 +1089,7 @@ function renderFocusedEditor() {
 
     const rightPane = document.createElement('div');
     rightPane.className = 'detail-pane detail-pane-right';
-    if (!voice.isSinglePattern) {
+    if (!voice.isSinglePattern && !voice.isArrangeVoice) {
       rightPane.appendChild(buildMaskPainterWidget(voice, voiceBlocks[0].blockIdx));
     }
     voiceBlocks.forEach((item) => {

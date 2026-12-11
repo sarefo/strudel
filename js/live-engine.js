@@ -285,6 +285,7 @@ export function analyzeVoicePattern(pattern, bars) {
 // ---------- Sample & Bank Catalog Helpers (pure, testable in Node) ----------
 
 export const DOUGH_SAMPLES_BASE = 'https://raw.githubusercontent.com/felixroos/dough-samples/main/';
+export const FULL_DIRT_SAMPLES_URL = 'https://raw.githubusercontent.com/tidalcycles/Dirt-Samples/master/strudel.json';
 
 export const DRUM_TYPE_ORDER = [
   'bd', 'sd', 'cp', 'hh', 'oh', 'cr', 'rd', 'rim', 'cb', 'lt', 'mt', 'ht', 'perc', 'misc', 'sh', 'tb', 'cl', 'ag', 'fx',
@@ -595,6 +596,7 @@ export class StrudelLiveEngine {
           tasks.push(
             loadSamples(`${ds}tidal-drum-machines.json`).catch(() => {}),
             loadSamples(`${ds}Dirt-Samples.json`).catch(() => {}),
+            loadSamples(FULL_DIRT_SAMPLES_URL).catch(() => {}),
             loadSamples(`${ds}piano.json`).catch(() => {}),
             loadSamples(`${ds}vcsl.json`).catch(() => {}),
             loadSamples('./strudel.json').catch(() => {}),
@@ -945,6 +947,37 @@ export class StrudelLiveEngine {
     let list = cap.voices;
     const isPattern = (p) => p && (p._Pattern || typeof p.query === 'function');
 
+    // Decomposed `arrange([dur, stack(...)], ...)` multi-voice song (e.g. numbers_station, pelog_1)
+    if (list.length === 0 && returnedPattern && returnedPattern.__arrangeLeaves) {
+      const arrangeFn = window.arrange || window.strudel?.arrange;
+      const silencePat = window.silence || window.strudel?.silence;
+      const leaves = returnedPattern.__arrangeLeaves;
+      const built = [];
+      for (let idx = 0; idx < cap.parsedVoices.length; idx++) {
+        const pv = cap.parsedVoices[idx];
+        const leafPat = leaves[pv.name];
+        if (!isPattern(leafPat)) continue;
+        const arrangedPat =
+          Array.isArray(pv.arrangeSchedule) &&
+          pv.arrangeSchedule.length > 0 &&
+          typeof arrangeFn === 'function' &&
+          silencePat
+            ? arrangeFn(...pv.arrangeSchedule.map((s) => [s.dur, s.active ? leafPat : silencePat]))
+            : leafPat;
+        built.push({
+          id: `${pv.name}#${idx}`,
+          name: pv.name,
+          initiallyMuted: false,
+          initiallySoloed: false,
+          pattern: arrangedPat,
+          unmaskedPattern: leafPat,
+          maskPattern: pv.arrangeMaskStr || null,
+          hasMask: Boolean(pv.hasMask),
+        });
+      }
+      if (built.length > 0) list = built;
+    }
+
     // Single-expression file without `$:` labels
     if (list.length === 0 && isPattern(returnedPattern)) {
       const hint = cap.parsedVoices[0];
@@ -1027,10 +1060,22 @@ export class StrudelLiveEngine {
 
       if (this.transpiler) {
         // Direct, deterministic evaluation path (full control, never clobbers MasterPattern)
-        const transpiled = this.transpiler(code, { addReturn: true, emitMiniLocations: false, emitWidgets: false });
+        const isArrangeMulti = Boolean(parsed?.isArrangeMultiVoice && parsed.voices?.length > 1);
+        const transpiled = this.transpiler(code, {
+          addReturn: !isArrangeMulti,
+          emitMiniLocations: false,
+          emitWidgets: false,
+        });
+        let evalBody = transpiled.output;
+        if (isArrangeMulti) {
+          const entries = parsed.voices
+            .map((v) => `${JSON.stringify(v.name)}: (typeof ${v.name} !== "undefined" ? ${v.name} : null)`)
+            .join(', ');
+          evalBody = `${transpiled.output}\nreturn { __arrangeLeaves: { ${entries} } };`;
+        }
         this._installEvalHooks();
         try {
-          const fn = new Function(`"use strict"; return (async () => {\n${transpiled.output}\n})();`);
+          const fn = new Function(`"use strict"; return (async () => {\n${evalBody}\n})();`);
           returnedPattern = await fn();
         } finally {
           this._restoreEvalHooks();
@@ -1423,12 +1468,14 @@ export class StrudelLiveEngine {
     };
 
     this._catalogPromise = (async () => {
-      const [drumMachines, dirtSamples, repoSamples, vcsl] = await Promise.all([
+      const [drumMachines, fullDirt, coreDirt, repoSamples, vcsl] = await Promise.all([
         fetchJson(`${DOUGH_SAMPLES_BASE}tidal-drum-machines.json`),
+        fetchJson(FULL_DIRT_SAMPLES_URL),
         fetchJson(`${DOUGH_SAMPLES_BASE}Dirt-Samples.json`),
         fetchJson('./strudel.json'),
         fetchJson(`${DOUGH_SAMPLES_BASE}vcsl.json`),
       ]);
+      const dirtSamples = { ...(coreDirt || {}), ...(fullDirt || {}) };
 
       let soundMapKeys = [];
       try {
@@ -1534,7 +1581,7 @@ export class StrudelLiveEngine {
 
     const strudelNs = window.strudel || {};
     const getAC = window.getAudioContext || strudelNs.getAudioContext;
-    const ac = this.audioContext || (typeof getAC === 'function' ? getAC() : null);
+    const ac = (typeof getAC === 'function' ? getAC() : null) || this.audioContext;
     if (ac && ac.state === 'suspended') {
       await ac.resume().catch(() => {});
     }
@@ -1572,27 +1619,37 @@ export class StrudelLiveEngine {
 
     const dur = duration ?? (isSynthOrGM ? 0.55 : 1.0);
     const cps = (this.cpm || 30) / 60;
-    const deadline = 0.02;
-    const targetTime = (ac ? ac.currentTime : 0) + deadline;
 
+    const superdoughFn = window.superdough || strudelNs.superdough;
     const webaudioOut = window.webaudioOutput || strudelNs.webaudioOutput;
     const pureFn = window.pure || strudelNs.pure;
-    const superdoughFn = window.superdough || strudelNs.superdough;
 
-    if (typeof webaudioOut === 'function' && typeof pureFn === 'function') {
-      const hap = pureFn(val).queryArc(0, 1)[0];
-      if (hap) {
-        await webaudioOut(hap, deadline, dur, cps, targetTime);
-        return;
-      }
+    if (typeof superdoughFn !== 'function' && typeof webaudioOut !== 'function') {
+      throw new Error('Superdough audio output is not available yet.');
     }
 
-    if (typeof superdoughFn === 'function') {
-      const sdVal = { ...val };
-      if (sdVal.bank && !String(sdVal.s).includes('_')) {
-        sdVal.s = `${sdVal.bank}_${sdVal.s}`;
+    // Trigger with a fresh copy of `val` (superdough mutates `val.s = `${bank}_${s}`` in-place!)
+    const triggerAt = async (targetTime) => {
+      const payload = { ...val };
+      if (typeof superdoughFn === 'function') {
+        await superdoughFn(payload, targetTime, dur, cps);
+      } else if (typeof webaudioOut === 'function' && typeof pureFn === 'function') {
+        const hap = pureFn(payload).queryArc(0, 1)[0];
+        if (hap) {
+          // @strudel/web@1.4.0 signature: webaudioOutput(hap, targetTime, cps)
+          await webaudioOut(hap, targetTime, cps);
+        }
       }
-      await superdoughFn(sdVal, targetTime, dur);
+    };
+
+    const now0 = ac ? ac.currentTime : 0;
+    const t0 = now0 + 0.05;
+    await triggerAt(t0);
+
+    // If the sample wasn't cached yet, superdough fetches & decodes it over HTTP and then skips
+    // playback because `ac.currentTime > t0`. Retry immediately now that the buffer is cached!
+    if (ac && ac.currentTime > t0) {
+      await triggerAt(ac.currentTime + 0.03);
     }
   }
 }

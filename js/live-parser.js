@@ -416,6 +416,270 @@ function findIdentifiers(src) {
 }
 
 /**
+ * Split a comma-separated JS argument list at depth 0, respecting strings and brackets.
+ */
+function splitTopLevelArgs(src) {
+  const args = [];
+  let depthP = 0;
+  let depthB = 0;
+  let depthC = 0;
+  let start = 0;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < src.length) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === q) break;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(') depthP++;
+    else if (ch === ')') depthP = Math.max(0, depthP - 1);
+    else if (ch === '[') depthB++;
+    else if (ch === ']') depthB = Math.max(0, depthB - 1);
+    else if (ch === '{') depthC++;
+    else if (ch === '}') depthC = Math.max(0, depthC - 1);
+    else if (ch === ',' && depthP === 0 && depthB === 0 && depthC === 0) {
+      const piece = src.slice(start, i).trim();
+      if (piece) args.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = src.slice(start).trim();
+  if (tail) args.push(tail);
+  return args;
+}
+
+/**
+ * Find matching closing paren for `openIdx` (where src[openIdx] === '(').
+ */
+function findMatchingParen(src, openIdx) {
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const q = ch;
+      i++;
+      while (i < src.length) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === q) break;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Safely evaluate a simple positive duration expression like `8`, `16 * 2`, or `4 + 4`.
+ */
+function evalSimpleDurExpr(expr) {
+  const clean = expr.trim();
+  if (!/^[\d\s.+\-*/()]+$/.test(clean)) return null;
+  try {
+    const val = Function(`"use strict"; return (${clean});`)();
+    return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compress an `arrange` section schedule `[{ dur, active }]` into a Strudel mini-notation mask.
+ * Returns null if active in every section.
+ */
+function compressArrangeScheduleToMask(schedule) {
+  if (!schedule?.length) return null;
+  if (schedule.every((s) => s.active)) return null;
+  const runs = [];
+  let cur = schedule[0].active ? 1 : 0;
+  let dur = schedule[0].dur;
+  for (let i = 1; i < schedule.length; i++) {
+    const val = schedule[i].active ? 1 : 0;
+    if (val === cur) {
+      dur += schedule[i].dur;
+    } else {
+      runs.push(dur === 1 ? String(cur) : `${cur}@${dur}`);
+      cur = val;
+      dur = schedule[i].dur;
+    }
+  }
+  runs.push(dur === 1 ? String(cur) : `${cur}@${dur}`);
+  return `<${runs.join(' ')}>`;
+}
+
+/**
+ * Decompose an `arrange([dur, section], ...)` song built from `let` voices + `stack(...)`
+ * containers (like numbers_station.strudel, pelog_1.strudel, heres_to_you.strudel)
+ * into first-class per-voice entries without altering the file.
+ */
+function parseArrangeMultiVoices(mainStmt, defs, defByName) {
+  const cleanMain = stripComments(mainStmt.text).trim();
+  const arrMatch = cleanMain.match(/^arrange\s*\(/);
+  if (!arrMatch) return null;
+
+  const openIdx = cleanMain.indexOf('(');
+  const closeIdx = findMatchingParen(cleanMain, openIdx);
+  if (closeIdx === -1) return null;
+
+  // Allow optional visual-only chained calls after arrange(...) (e.g. .spectrum(), ._punchcard(), .color("green"))
+  const trailing = cleanMain.slice(closeIdx + 1).trim();
+  const VISUAL_ONLY_RE = /^(?:\._?(?:spectrum|scope|punchcard|pianoroll|spiral|color|markcss|log)\s*\([^)]*\)\s*)*;?$/;
+  if (trailing && !VISUAL_ONLY_RE.test(trailing)) return null;
+
+  const inner = cleanMain.slice(openIdx + 1, closeIdx);
+  const rawEntries = splitTopLevelArgs(inner);
+  if (!rawEntries.length) return null;
+
+  // Identify pure container `stack(...)` definitions (every arg resolves to other defs)
+  const isContainerDef = (def) => {
+    const cleanDef = stripComments(def.text).trim();
+    const eqIdx = cleanDef.indexOf('=');
+    if (eqIdx === -1) return false;
+    const rhs = cleanDef.slice(eqIdx + 1).trim().replace(/;$/, '').trim();
+    if (!/^stack\s*\(/.test(rhs)) return false;
+    const o = rhs.indexOf('(');
+    const c = findMatchingParen(rhs, o);
+    if (c === -1 || rhs.slice(c + 1).trim() !== '') return false;
+    const args = splitTopLevelArgs(rhs.slice(o + 1, c));
+    if (!args.length) return false;
+    return args.every((a) => /^[a-zA-Z_$][\w$]*$/.test(a) && defByName.has(a));
+  };
+
+  const containerNames = new Set();
+  for (const d of defs) {
+    if (isContainerDef(d)) containerNames.add(d.name);
+  }
+
+  const resolveLeafNames = (exprStr, visited = new Set()) => {
+    const s = exprStr.trim();
+    if (/^[a-zA-Z_$][\w$]*$/.test(s)) {
+      if (s === 'silence') return [];
+      if (!defByName.has(s)) return null;
+      if (visited.has(s)) return [];
+      const nextVisited = new Set(visited);
+      nextVisited.add(s);
+      if (containerNames.has(s)) {
+        const cleanDef = stripComments(defByName.get(s).text).trim();
+        const rhs = cleanDef.slice(cleanDef.indexOf('=') + 1).trim();
+        const o = rhs.indexOf('(');
+        const c = findMatchingParen(rhs, o);
+        const args = splitTopLevelArgs(rhs.slice(o + 1, c));
+        const out = [];
+        for (const a of args) {
+          const sub = resolveLeafNames(a, nextVisited);
+          if (sub === null) return null;
+          out.push(...sub);
+        }
+        return out;
+      }
+      return [s];
+    }
+    if (/^stack\s*\(/.test(s)) {
+      const o = s.indexOf('(');
+      const c = findMatchingParen(s, o);
+      if (c === -1 || s.slice(c + 1).trim() !== '') return null;
+      const args = splitTopLevelArgs(s.slice(o + 1, c));
+      const out = [];
+      for (const a of args) {
+        const sub = resolveLeafNames(a, visited);
+        if (sub === null) return null;
+        out.push(...sub);
+      }
+      return out;
+    }
+    return null;
+  };
+
+  const sections = [];
+  const allLeafSet = new Set();
+
+  for (const entry of rawEntries) {
+    if (!entry.startsWith('[') || !entry.endsWith(']')) return null;
+    const pair = splitTopLevelArgs(entry.slice(1, -1));
+    if (pair.length !== 2) return null;
+    const dur = evalSimpleDurExpr(pair[0]);
+    if (dur == null) return null;
+    const leaves = resolveLeafNames(pair[1]);
+    if (leaves === null) return null;
+    const leafSet = new Set(leaves);
+    for (const l of leafSet) allLeafSet.add(l);
+    sections.push({ dur, leafSet });
+  }
+
+  if (allLeafSet.size < 2) return null;
+
+  // Preserve original definition order of leaf voices
+  const orderedLeafNames = defs.map((d) => d.name).filter((n) => allLeafSet.has(n));
+  const totalBars = sections.reduce((sum, s) => sum + s.dur, 0);
+
+  const voices = orderedLeafNames.map((name, idx) => {
+    const def = defByName.get(name);
+    const schedule = sections.map((sec) => ({ dur: sec.dur, active: sec.leafSet.has(name) }));
+    const maskStr = compressArrangeScheduleToMask(schedule);
+
+    // Collect 1-hop helper defs (like `scale`, `m1`, `organ1_line1..4`) excluding other voices/containers
+    const helperDefs = [];
+    const seen = new Set([name]);
+    for (const id of findIdentifiers(def.text)) {
+      if (
+        !seen.has(id) &&
+        defByName.has(id) &&
+        !allLeafSet.has(id) &&
+        !containerNames.has(id) &&
+        id !== 'SEED' &&
+        id !== 'roots'
+      ) {
+        seen.add(id);
+        helperDefs.push(defByName.get(id));
+      }
+    }
+    helperDefs.push(def);
+    helperDefs.sort((a, b) => a.start - b.start);
+
+    return {
+      index: idx,
+      label: name,
+      name,
+      initiallyMuted: false,
+      initiallySoloed: false,
+      hasMask: Boolean(maskStr),
+      isArrangeVoice: true,
+      arrangeSchedule: schedule,
+      arrangeMaskStr: maskStr,
+      arrangeTotalBars: totalBars,
+      arrangeStmt: {
+        start: mainStmt.start,
+        end: mainStmt.end,
+        startLine: mainStmt.startLine,
+        endLine: mainStmt.endLine,
+        text: mainStmt.text,
+      },
+      start: def.start,
+      end: def.end,
+      startLine: def.startLine,
+      endLine: def.endLine,
+      text: def.text,
+      expr: def.text,
+      primaryDef: def,
+      relatedDefs: helperDefs,
+      hints: extractParamHints(def.text),
+    };
+  });
+
+  return { voices, totalBars, containerNames: [...containerNames] };
+}
+
+/**
  * Parse a .strudel file into metadata, definitions, and voices.
  */
 export function parseStrudelFile(code) {
@@ -518,8 +782,13 @@ export function parseStrudelFile(code) {
     });
   }
 
-  // Fallback for single-expression files without `$:` labels
+  // Fallback for files without `$:` labels:
+  // 1) Try decomposing top-level `arrange([dur, stack(...)], ...)` into per-voice tracks!
+  // 2) Otherwise treat the last pattern expression as a single voice.
   const isMultiVoice = voices.length > 0;
+  let isArrangeMultiVoice = false;
+  let arrangeTotalBars = 0;
+
   if (!isMultiVoice && statements.length > 0) {
     // Last statement that isn't a pure setup call (samples/setcpm/const/let)
     let mainStmt = statements[statements.length - 1];
@@ -530,28 +799,36 @@ export function parseStrudelFile(code) {
         break;
       }
     }
-    voices.push({
-      index: 0,
-      label: 'main',
-      name: meta.title ? meta.title.slice(0, 18) : 'main',
-      initiallyMuted: false,
-      initiallySoloed: false,
-      hasMask: /\.mask\s*\(/.test(stripComments(mainStmt.text)),
-      start: mainStmt.start,
-      end: mainStmt.end,
-      startLine: mainStmt.startLine,
-      endLine: mainStmt.endLine,
-      text: mainStmt.text,
-      expr: mainStmt.text,
-      primaryDef: null,
-      relatedDefs: [],
-      hints: extractParamHints(mainStmt.text),
-      isSinglePattern: true,
-    });
+
+    const arranged = parseArrangeMultiVoices(mainStmt, defs, defByName);
+    if (arranged) {
+      voices.push(...arranged.voices);
+      isArrangeMultiVoice = true;
+      arrangeTotalBars = arranged.totalBars;
+    } else {
+      voices.push({
+        index: 0,
+        label: 'main',
+        name: meta.title ? meta.title.slice(0, 18) : 'main',
+        initiallyMuted: false,
+        initiallySoloed: false,
+        hasMask: /\.mask\s*\(/.test(stripComments(mainStmt.text)),
+        start: mainStmt.start,
+        end: mainStmt.end,
+        startLine: mainStmt.startLine,
+        endLine: mainStmt.endLine,
+        text: mainStmt.text,
+        expr: mainStmt.text,
+        primaryDef: null,
+        relatedDefs: [],
+        hints: extractParamHints(mainStmt.text),
+        isSinglePattern: true,
+      });
+    }
   }
 
-  // Detect arrangement horizon hint (e.g. "64-BAR" or max sum of @N durations in masks)
-  let suggestedBars = 16;
+  // Detect arrangement horizon hint (e.g. "64-BAR", arrange total bars, or max sum of @N durations in masks)
+  let suggestedBars = Math.max(16, arrangeTotalBars || 0);
   for (const v of voices) {
     const maskMatches = v.expr.matchAll(/\.mask\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g);
     for (const mm of maskMatches) {
@@ -579,7 +856,9 @@ export function parseStrudelFile(code) {
     tempo,
     defs,
     voices,
-    isMultiVoice,
+    isMultiVoice: isMultiVoice || isArrangeMultiVoice,
+    isArrangeMultiVoice,
+    arrangeTotalBars,
     suggestedBars,
   };
 }
@@ -590,6 +869,25 @@ export function parseStrudelFile(code) {
  * Gives an instant arrangement preview before audio evaluation even runs.
  */
 export function estimateVoiceBars(voice, bars) {
+  // Exact section schedule for `arrange([dur, stack(...)], ...)` decomposed voices
+  if (Array.isArray(voice.arrangeSchedule) && voice.arrangeSchedule.length) {
+    const seq = [];
+    for (const sec of voice.arrangeSchedule) {
+      const steps = Math.max(1, Math.round(sec.dur));
+      for (let r = 0; r < steps && seq.length < 1024; r++) {
+        seq.push(sec.active ? 1 : 0);
+      }
+    }
+    if (seq.length) {
+      const out = new Array(bars);
+      for (let b = 0; b < bars; b++) {
+        const lvl = seq[b % seq.length];
+        out[b] = { count: lvl > 0 ? 4 : 0, level: lvl, changed: null, estimated: true };
+      }
+      return out;
+    }
+  }
+
   const src = stripComments((voice.expr || '') + '\n' + (voice.primaryDef?.text || ''));
 
   const parseAngleSeq = (patternStr, isMask) => {
@@ -763,15 +1061,27 @@ export function getFocusedVoiceBlocks(code, parsed, voiceIndex) {
     }
   }
 
-  blocks.push({
-    role: 'voice',
-    label: voice.isSinglePattern ? 'Pattern' : `Voice line (${voice.label}:)`,
-    start: voice.start,
-    end: voice.end,
-    startLine: voice.startLine,
-    endLine: voice.endLine,
-    text: code.slice(voice.start, voice.end),
-  });
+  if (voice.isArrangeVoice && voice.arrangeStmt) {
+    blocks.push({
+      role: 'voice',
+      label: 'Song Arrangement (arrange)',
+      start: voice.arrangeStmt.start,
+      end: voice.arrangeStmt.end,
+      startLine: voice.arrangeStmt.startLine,
+      endLine: voice.arrangeStmt.endLine,
+      text: code.slice(voice.arrangeStmt.start, voice.arrangeStmt.end),
+    });
+  } else {
+    blocks.push({
+      role: 'voice',
+      label: voice.isSinglePattern ? 'Pattern' : `Voice line (${voice.label}:)`,
+      start: voice.start,
+      end: voice.end,
+      startLine: voice.startLine,
+      endLine: voice.endLine,
+      text: code.slice(voice.start, voice.end),
+    });
+  }
 
   return blocks;
 }
@@ -808,7 +1118,7 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
   const target = voice.primaryDef || voice;
   let targetText = updated.slice(target.start, target.end);
   let voiceText = updated.slice(voice.start, voice.end);
-  const sameBlock = target === voice;
+  const sameBlock = target === voice || (target.start === voice.start && target.end === voice.end);
 
   const replaceOrAppendNumber = (src, method, newVal, decimals = 2) => {
     const formatted = decimals === 0 ? String(Math.round(newVal)) : String(Number(newVal.toFixed(decimals)));
@@ -1000,8 +1310,8 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     changes.push(`transpose(${tr > 0 ? '+' : ''}${tr})`);
   }
 
-  // 8. Mute toggle on `$:` line
-  if (!voice.isSinglePattern && Boolean(ov.muted) !== Boolean(voice.initiallyMuted)) {
+  // 8. Mute toggle on `$:` line (only for `$:` labeled voices)
+  if (!voice.isSinglePattern && !voice.isArrangeVoice && Boolean(ov.muted) !== Boolean(voice.initiallyMuted)) {
     const activeTarget = sameBlock ? targetText : voiceText;
     let toggled;
     if (ov.muted) {
