@@ -244,8 +244,9 @@ let impact = stack(
     .penv(-14).pdecay(.85)
     .decay(1.15).sustain(0)
     .shape(.45).lpf(220)
-    .gain(0.04)
+    .gain(.78)
 ).struct("<~!32 x ~!15 x ~!15>")
+  .postgain(0.34)
 
 // 8-bar gritty white-noise riser (bars 40-47) with stereo swirl, cutting on beat 4 before the drop
 let riser = s("white*8")

@@ -1102,6 +1102,44 @@ export function applyFocusedBlocks(code, blocks, newTexts) {
 }
 
 /**
+ * If `src` is a compound multi-branch expression like `let impact = stack(...).struct(...)`
+ * or `let vox = arrange(...).pick(VOX_FX)`, split it into:
+ *   - `innerPrefix`: everything through the closing `)` of the combinator
+ *   - `outerText`:   the outer method chain after that `)` (applies uniformly to all branches)
+ *   - `isCompound`:  true
+ * Otherwise returns `{ innerPrefix: '', outerText: src, isCompound: false }`.
+ */
+function splitCompoundOuterChain(src) {
+  const m = src.match(
+    /^((?:(?:const|let|var)\s+[a-zA-Z_$][\w$]*\s*=|[a-zA-Z_$][\w$]*\s*:)?\s*(?:stack|arrange|cat|seq|layer)\s*)(\()/
+  );
+  if (!m) {
+    return { innerPrefix: '', outerText: src, isCompound: false };
+  }
+  const openIdx = m[1].length;
+  const closeIdx = findMatchingParen(src, openIdx);
+  if (closeIdx === -1) {
+    return { innerPrefix: '', outerText: src, isCompound: false };
+  }
+  return {
+    innerPrefix: src.slice(0, closeIdx + 1),
+    outerText: src.slice(closeIdx + 1),
+    isCompound: true,
+  };
+}
+
+/**
+ * Append a chained method call to a block, keeping any trailing semicolon at the very end.
+ */
+function appendChainMethod(src, chain, multiline = true) {
+  const semiMatch = src.match(/(\s*;)\s*$/);
+  const body = semiMatch ? src.slice(0, semiMatch.index) : src;
+  const suffix = semiMatch ? semiMatch[1] : '';
+  const sep = multiline ? '\n  ' : '';
+  return `${body}${sep}${chain}${suffix}`;
+}
+
+/**
  * Bake live performance overrides for a voice back into the .strudel source code.
  * Handles gain multiplier, lpf, hpf, room, delay, sound swap, and mute (_$:).
  * Returns { code, changes: string[] }.
@@ -1116,9 +1154,28 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
   // Decide where to apply synthesis/FX edits:
   // Prefer the primary `let voiceName = ...` definition if it exists, else the voice statement itself.
   const target = voice.primaryDef || voice;
-  let targetText = updated.slice(target.start, target.end);
+  const rawTargetText = updated.slice(target.start, target.end);
   let voiceText = updated.slice(voice.start, voice.end);
   const sameBlock = target === voice || (target.start === voice.start && target.end === voice.end);
+
+  // For compound multi-branch voices (`stack(...)`, `arrange(...)`, etc.), ONLY inspect and edit
+  // the outer chain after the closing `)` so tweaks affect every layer uniformly instead of
+  // mutating only the last inner branch.
+  const { innerPrefix, outerText: initialOuter, isCompound } = splitCompoundOuterChain(rawTargetText);
+  let outerText = initialOuter;
+
+  const appendToVoiceLine = (vText, chain) => {
+    // Insert before `.mask(` or `.seed(` if present so arrangement mask & seed stay outermost
+    const maskIdx = vText.lastIndexOf('.mask(');
+    if (maskIdx !== -1) {
+      return vText.slice(0, maskIdx) + chain + vText.slice(maskIdx);
+    }
+    const seedIdx = vText.lastIndexOf('.seed(');
+    if (seedIdx !== -1) {
+      return vText.slice(0, seedIdx) + chain + vText.slice(seedIdx);
+    }
+    return appendChainMethod(vText, chain, false);
+  };
 
   const replaceOrAppendNumber = (src, method, newVal, decimals = 2) => {
     const formatted = decimals === 0 ? String(Math.round(newVal)) : String(Number(newVal.toFixed(decimals)));
@@ -1140,20 +1197,10 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     if (dynamicRe.test(stripComments(src))) {
       return { text: src, mode: 'dynamic', formatted };
     }
-    return { text: `${src}\n  .${method}(${formatted})`, mode: 'appended', formatted };
-  };
-
-  const appendToVoiceLine = (vText, chain) => {
-    // Insert before `.mask(` or `.seed(` if present so arrangement mask & seed stay outermost
-    const maskIdx = vText.lastIndexOf('.mask(');
-    if (maskIdx !== -1) {
-      return vText.slice(0, maskIdx) + chain + vText.slice(maskIdx);
-    }
-    const seedIdx = vText.lastIndexOf('.seed(');
-    if (seedIdx !== -1) {
-      return vText.slice(0, seedIdx) + chain + vText.slice(seedIdx);
-    }
-    return vText + chain;
+    const appended = sameBlock
+      ? appendToVoiceLine(src, `.${method}(${formatted})`)
+      : appendChainMethod(src, `.${method}(${formatted})`, true);
+    return { text: appended, mode: 'appended', formatted };
   };
 
   // 1. Gain multiplier
@@ -1161,73 +1208,90 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     const re = /(\.gain\s*\()(\s*\d*\.?\d+)(\s*\))/g;
     let lastMatch = null;
     let m;
-    while ((m = re.exec(targetText)) !== null) lastMatch = m;
+    while ((m = re.exec(outerText)) !== null) lastMatch = m;
     if (lastMatch) {
       const oldGain = parseFloat(lastMatch[2]);
       const newGain = Number((oldGain * ov.gainMul).toFixed(3));
-      targetText =
-        targetText.slice(0, lastMatch.index) +
+      outerText =
+        outerText.slice(0, lastMatch.index) +
         `${lastMatch[1]}${newGain}${lastMatch[3]}` +
-        targetText.slice(lastMatch.index + lastMatch[0].length);
+        outerText.slice(lastMatch.index + lastMatch[0].length);
       changes.push(`gain ${oldGain} → ${newGain}`);
     } else {
-      const mulFmt = Number(ov.gainMul.toFixed(2));
+      const mulFmt = Number(ov.gainMul.toFixed(3));
       const postRe = /(\.postgain\s*\()(\s*\d*\.?\d+)(\s*\))/;
-      if (postRe.test(targetText)) {
-        targetText = targetText.replace(postRe, (_, a, num, c) => `${a}${Number((parseFloat(num) * ov.gainMul).toFixed(2))}${c}`);
+      if (postRe.test(outerText)) {
+        let oldPost = 1;
+        let newPost = mulFmt;
+        outerText = outerText.replace(postRe, (_, a, num, c) => {
+          oldPost = parseFloat(num);
+          newPost = Number((oldPost * ov.gainMul).toFixed(3));
+          return `${a}${newPost}${c}`;
+        });
+        changes.push(`postgain ${oldPost} → ${newPost}`);
+      } else if (!sameBlock && postRe.test(voiceText)) {
+        let oldPost = 1;
+        let newPost = mulFmt;
+        voiceText = voiceText.replace(postRe, (_, a, num, c) => {
+          oldPost = parseFloat(num);
+          newPost = Number((oldPost * ov.gainMul).toFixed(3));
+          return `${a}${newPost}${c}`;
+        });
+        changes.push(`postgain ${oldPost} → ${newPost}`);
       } else if (sameBlock) {
-        targetText = appendToVoiceLine(targetText, `.postgain(${mulFmt})`);
+        outerText = appendToVoiceLine(outerText, `.postgain(${mulFmt})`);
+        changes.push(`postgain ×${mulFmt}`);
       } else {
-        voiceText = appendToVoiceLine(voiceText, `.postgain(${mulFmt})`);
+        outerText = appendChainMethod(outerText, `.postgain(${mulFmt})`, true);
+        changes.push(`postgain ×${mulFmt}`);
       }
-      changes.push(`postgain ×${mulFmt}`);
     }
   }
 
   // 2. LPF
   if (ov.lpf != null) {
-    const res = replaceOrAppendNumber(targetText, 'lpf', ov.lpf, 0);
+    const res = replaceOrAppendNumber(outerText, 'lpf', ov.lpf, 0);
     if (res.mode === 'dynamic') {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.lpf(${res.formatted})`);
+      if (sameBlock) outerText = appendToVoiceLine(outerText, `.lpf(${res.formatted})`);
       else voiceText = appendToVoiceLine(voiceText, `.lpf(${res.formatted})`);
     } else {
-      targetText = res.text;
+      outerText = res.text;
     }
     changes.push(`lpf(${res.formatted})`);
   }
 
   // 3. HPF
   if (ov.hpf != null) {
-    const res = replaceOrAppendNumber(targetText, 'hpf', ov.hpf, 0);
+    const res = replaceOrAppendNumber(outerText, 'hpf', ov.hpf, 0);
     if (res.mode === 'dynamic') {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.hpf(${res.formatted})`);
+      if (sameBlock) outerText = appendToVoiceLine(outerText, `.hpf(${res.formatted})`);
       else voiceText = appendToVoiceLine(voiceText, `.hpf(${res.formatted})`);
     } else {
-      targetText = res.text;
+      outerText = res.text;
     }
     changes.push(`hpf(${res.formatted})`);
   }
 
   // 4. Room
   if (ov.room != null) {
-    const res = replaceOrAppendNumber(targetText, 'room', ov.room, 2);
+    const res = replaceOrAppendNumber(outerText, 'room', ov.room, 2);
     if (res.mode === 'dynamic') {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.room(${res.formatted})`);
+      if (sameBlock) outerText = appendToVoiceLine(outerText, `.room(${res.formatted})`);
       else voiceText = appendToVoiceLine(voiceText, `.room(${res.formatted})`);
     } else {
-      targetText = res.text;
+      outerText = res.text;
     }
     changes.push(`room(${res.formatted})`);
   }
 
   // 5. Delay
   if (ov.delay != null) {
-    const res = replaceOrAppendNumber(targetText, 'delay', ov.delay, 2);
+    const res = replaceOrAppendNumber(outerText, 'delay', ov.delay, 2);
     if (res.mode === 'dynamic') {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.delay(${res.formatted})`);
+      if (sameBlock) outerText = appendToVoiceLine(outerText, `.delay(${res.formatted})`);
       else voiceText = appendToVoiceLine(voiceText, `.delay(${res.formatted})`);
     } else {
-      targetText = res.text;
+      outerText = res.text;
     }
     changes.push(`delay(${res.formatted})`);
   }
@@ -1241,23 +1305,23 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     const dotSRe = /(\.(?:s|sound)\s*\(\s*["'`])([^"'`]+)(["'`]\s*\))/g;
     let lastMatch = null;
     let m;
-    while ((m = dotSRe.exec(targetText)) !== null) lastMatch = m;
+    while ((m = dotSRe.exec(outerText)) !== null) lastMatch = m;
 
-    if (!lastMatch) {
+    if (!lastMatch && !isCompound) {
       // Try bare `s("singleToken")` (e.g. `let crash = s("cr")`)
       const bareSRe = /(\b(?:s|sound)\s*\(\s*["'`])([a-zA-Z0-9_:-]+)(["'`]\s*\))/g;
-      while ((m = bareSRe.exec(targetText)) !== null) lastMatch = m;
+      while ((m = bareSRe.exec(outerText)) !== null) lastMatch = m;
     }
 
     if (lastMatch) {
-      targetText =
-        targetText.slice(0, lastMatch.index) +
+      outerText =
+        outerText.slice(0, lastMatch.index) +
         `${lastMatch[1]}${soundLiteral}${lastMatch[3]}` +
-        targetText.slice(lastMatch.index + lastMatch[0].length);
+        outerText.slice(lastMatch.index + lastMatch[0].length);
       changes.push(`sound "${lastMatch[2]}" → "${soundLiteral}"`);
     } else {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.s("${soundLiteral}")`);
-      else voiceText = appendToVoiceLine(voiceText, `.s("${soundLiteral}")`);
+      if (sameBlock) outerText = appendToVoiceLine(outerText, `.s("${soundLiteral}")`);
+      else outerText = appendChainMethod(outerText, `.s("${soundLiteral}")`, true);
       changes.push(`s("${soundLiteral}")`);
     }
   }
@@ -1265,23 +1329,25 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
   // 6b. Bank override
   if (ov.bank === '__none__') {
     const bankLineRe = /\n?[ \t]*\.bank\s*\(\s*["'`][^"'`]+["'`]\s*\)/g;
-    if (bankLineRe.test(targetText)) {
-      targetText = targetText.replace(bankLineRe, '');
+    if (bankLineRe.test(outerText)) {
+      outerText = outerText.replace(bankLineRe, '');
       changes.push('removed .bank()');
     }
   } else if (ov.bank) {
     const bankRe = /(\.bank\s*\(\s*["'`])([^"'`]+)(["'`]\s*\))/g;
     let lastBank = null;
     let bm;
-    while ((bm = bankRe.exec(targetText)) !== null) lastBank = bm;
+    while ((bm = bankRe.exec(outerText)) !== null) lastBank = bm;
     if (lastBank) {
-      targetText =
-        targetText.slice(0, lastBank.index) +
+      outerText =
+        outerText.slice(0, lastBank.index) +
         `${lastBank[1]}${ov.bank}${lastBank[3]}` +
-        targetText.slice(lastBank.index + lastBank[0].length);
+        outerText.slice(lastBank.index + lastBank[0].length);
       changes.push(`bank "${lastBank[2]}" → "${ov.bank}"`);
     } else {
-      targetText = `${targetText}\n  .bank("${ov.bank}")`;
+      outerText = sameBlock
+        ? appendToVoiceLine(outerText, `.bank("${ov.bank}")`)
+        : appendChainMethod(outerText, `.bank("${ov.bank}")`, true);
       changes.push(`bank("${ov.bank}")`);
     }
   }
@@ -1291,12 +1357,12 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     const nVal = Number(ov.n);
     const foldedIntoS = Boolean(ov.sound && (!ov.bank || ov.bank === '__none__'));
     if (!foldedIntoS) {
-      const res = replaceOrAppendNumber(targetText, 'n', nVal, 0);
+      const res = replaceOrAppendNumber(outerText, 'n', nVal, 0);
       if (res.mode === 'dynamic') {
-        if (sameBlock) targetText = appendToVoiceLine(targetText, `.n(${res.formatted})`);
+        if (sameBlock) outerText = appendToVoiceLine(outerText, `.n(${res.formatted})`);
         else voiceText = appendToVoiceLine(voiceText, `.n(${res.formatted})`);
       } else {
-        targetText = res.text;
+        outerText = res.text;
       }
       changes.push(`n(${res.formatted})`);
     }
@@ -1305,10 +1371,12 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
   // 7. Transpose (semitones)
   if (ov.transpose && ov.transpose !== 0) {
     const tr = Math.round(ov.transpose);
-    if (sameBlock) targetText = appendToVoiceLine(targetText, `.transpose(${tr})`);
+    if (sameBlock) outerText = appendToVoiceLine(outerText, `.transpose(${tr})`);
     else voiceText = appendToVoiceLine(voiceText, `.transpose(${tr})`);
     changes.push(`transpose(${tr > 0 ? '+' : ''}${tr})`);
   }
+
+  let targetText = innerPrefix + outerText;
 
   // 8. Mute toggle on `$:` line (only for `$:` labeled voices)
   if (!voice.isSinglePattern && !voice.isArrangeVoice && Boolean(ov.muted) !== Boolean(voice.initiallyMuted)) {

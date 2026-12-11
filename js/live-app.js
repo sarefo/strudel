@@ -769,7 +769,7 @@ function renderVoiceList() {
       value: ov.gainMul,
       display: `${Math.round(ov.gainMul * 100)}%`,
       modified: Math.abs(ov.gainMul - 1) > 0.01,
-      title: 'Gain multiplier (double-click to reset to 100%)',
+      title: 'Relative volume trim (100% = code volume; Bake writes it into code & resets trim to 100%; double-click to reset)',
       onInput: (val, setDisp, setMod) => {
         ov.gainMul = val;
         setDisp(`${Math.round(val * 100)}%`);
@@ -1530,7 +1530,8 @@ function bakeVoices(indices) {
   setFullEditorCode(state.code);
   scheduleDraftSave(true);
   evaluateCurrentCode({ autostart: false, preserveOverrides: true });
-  showToast(`Baked: ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}`);
+  const pushHint = hasGitHubToken() ? ' — click ↑ Push to save to GitHub' : '';
+  showToast(`Baked into code (trim reset to 100%): ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}${pushHint}`);
 }
 
 // ---------- Local Drafts & Direct GitHub Push (Options 1 + 3) ----------
