@@ -1,5 +1,14 @@
 [
   {
+    "filename": "sklavenmacht-ebm-v7.strudel",
+    "title": "Sklavenmacht EBM v7",
+    "author": "sarefo",
+    "version": "0.7",
+    "modified": "2026-12-11",
+    "stage": "building",
+    "path": "sklavenmacht-ebm-v7.strudel"
+  },
+  {
     "filename": "sklavenmacht-ebm-v4.strudel",
     "title": "Sklavenmacht EBM v4",
     "author": "sarefo",
@@ -25,15 +34,6 @@
     "modified": "2026-12-10",
     "stage": "building",
     "path": "sklavenmacht-ebm-v6.strudel"
-  },
-  {
-    "filename": "sklavenmacht-ebm-v7.strudel",
-    "title": "Sklavenmacht EBM v7",
-    "author": "sarefo",
-    "version": "0.7",
-    "modified": "2026-12-10",
-    "stage": "building",
-    "path": "sklavenmacht-ebm-v7.strudel"
   },
   {
     "filename": "sklavenmacht-ebm-v3.strudel",

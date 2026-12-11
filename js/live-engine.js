@@ -145,6 +145,8 @@ export function createVoiceOverride(initiallyMuted = false, initiallySoloed = fa
     room: null,         // null = AUTO (code), number = 0..1 override
     delay: null,        // null = AUTO (code), number = 0..1 override
     sound: '',          // '' = AUTO (code), string = sound override
+    bank: '',           // '' = AUTO (code), '__none__' = clear bank, string = bank override
+    n: null,            // null = AUTO (code), number = sample index override
     transpose: 0,       // semitones (-24..+24)
   };
 }
@@ -196,17 +198,32 @@ export function applyLiveOverridesToValue(rawVal, voiceOv, master) {
     v.delay = voiceOv.delay;
   }
 
-  // Sound / Instrument swap
+  // Sound / Bank / Sample-index swap
   if (voiceOv.sound) {
     const prevS = v.s;
     v.s = voiceOv.sound;
     delete v.sound;
-    // If swapping to a pure synth or GM instrument, drop bank/sample-index that might break it
+    // If swapping to a pure synth or GM instrument, drop bank/sample-index/slices that might break it
     const isSynthOrGM =
-      /^(sine|triangle|sawtooth|square|supersaw|pulse|pink|white|brown|piano|gm_|zzfx)/.test(voiceOv.sound);
+      /^(sine|triangle|sawtooth|square|supersaw|pulse|pink|white|brown|crackle|piano|gm_|zzfx)/.test(voiceOv.sound);
     if (isSynthOrGM && prevS !== voiceOv.sound) {
       delete v.bank;
-      delete v.n;
+      if (voiceOv.n == null) delete v.n;
+      delete v.begin;
+      delete v.end;
+    }
+  }
+
+  if (voiceOv.bank === '__none__') {
+    delete v.bank;
+  } else if (voiceOv.bank) {
+    v.bank = voiceOv.bank;
+  }
+
+  if (voiceOv.n != null && Number.isFinite(Number(voiceOv.n))) {
+    v.n = Number(voiceOv.n);
+    // Drop vocal slice begin/end if user explicitly swapped to a different sound/index
+    if (voiceOv.sound) {
       delete v.begin;
       delete v.end;
     }
@@ -263,6 +280,166 @@ export function analyzeVoicePattern(pattern, bars) {
     prevSig = sig;
   }
   return barData;
+}
+
+// ---------- Sample & Bank Catalog Helpers (pure, testable in Node) ----------
+
+export const DOUGH_SAMPLES_BASE = 'https://raw.githubusercontent.com/felixroos/dough-samples/main/';
+
+export const DRUM_TYPE_ORDER = [
+  'bd', 'sd', 'cp', 'hh', 'oh', 'cr', 'rd', 'rim', 'cb', 'lt', 'mt', 'ht', 'perc', 'misc', 'sh', 'tb', 'cl', 'ag', 'fx',
+];
+
+export const DRUM_TYPE_LABELS = {
+  bd: 'Kick',
+  sd: 'Snare',
+  cp: 'Clap',
+  hh: 'Closed Hat',
+  oh: 'Open Hat',
+  cr: 'Crash',
+  rd: 'Ride',
+  rim: 'Rimshot',
+  cb: 'Cowbell',
+  lt: 'Low Tom',
+  mt: 'Mid Tom',
+  ht: 'High Tom',
+  perc: 'Perc',
+  misc: 'Misc',
+  sh: 'Shaker',
+  tb: 'Tambourine',
+  cl: 'Clave',
+  ag: 'Agogo',
+  fx: 'FX',
+};
+
+export const BUILTIN_SYNTHS = [
+  { name: 'supersaw', label: 'SuperSaw', kind: 'synth' },
+  { name: 'sawtooth', label: 'Sawtooth', kind: 'synth' },
+  { name: 'square', label: 'Square', kind: 'synth' },
+  { name: 'triangle', label: 'Triangle', kind: 'synth' },
+  { name: 'sine', label: 'Sine', kind: 'synth' },
+  { name: 'pulse', label: 'Pulse', kind: 'synth' },
+  { name: 'piano', label: 'Piano', kind: 'synth' },
+  { name: 'white', label: 'White Noise', kind: 'noise' },
+  { name: 'pink', label: 'Pink Noise', kind: 'noise' },
+  { name: 'brown', label: 'Brown Noise', kind: 'noise' },
+  { name: 'crackle', label: 'Crackle', kind: 'noise' },
+];
+
+export const DEFAULT_GM_SOUNDS = [
+  'gm_synth_bass_1', 'gm_synth_bass_2', 'gm_acoustic_bass', 'gm_electric_bass_finger', 'gm_slap_bass_1',
+  'gm_lead_1_square', 'gm_lead_2_sawtooth', 'gm_lead_3_calliope', 'gm_lead_6_voice', 'gm_lead_7_fifths', 'gm_lead_8_bass_lead',
+  'gm_synth_brass_1', 'gm_synth_brass_2', 'gm_brass_section', 'gm_trumpet', 'gm_french_horn',
+  'gm_synth_strings_1', 'gm_synth_strings_2', 'gm_string_ensemble_1', 'gm_violin', 'gm_cello', 'gm_pizzicato_strings',
+  'gm_pad_poly', 'gm_pad_sweep', 'gm_pad_warm', 'gm_pad_new_age', 'gm_pad_choir', 'gm_pad_metallic', 'gm_pad_bowed',
+  'gm_choir_aahs', 'gm_voice_oohs', 'gm_synth_choir', 'gm_orchestra_hit',
+  'gm_drawbar_organ', 'gm_percussive_organ', 'gm_rock_organ', 'gm_church_organ',
+  'gm_electric_piano_1', 'gm_electric_piano_2', 'gm_harpsichord', 'gm_clavinet',
+  'gm_marimba', 'gm_vibraphone', 'gm_tubular_bells', 'gm_celesta', 'gm_dulcimer', 'gm_timpani',
+  'gm_fx_atmosphere', 'gm_fx_sci_fi', 'gm_fx_goblins', 'gm_fx_echoes', 'gm_fx_brightness',
+];
+
+function extractFileList(val) {
+  if (Array.isArray(val)) return val.map((x) => String(x));
+  if (typeof val === 'string') return [val];
+  if (val && typeof val === 'object') {
+    return Object.entries(val).map(([k, v]) => `${k}: ${Array.isArray(v) ? v[0] : v}`);
+  }
+  return [];
+}
+
+/**
+ * Normalize raw Strudel sample manifests into an indexed catalog for the Samples & Banks browser.
+ */
+export function parseSampleCatalogFromManifests({
+  drumMachines = null,
+  dirtSamples = null,
+  repoSamples = null,
+  vcsl = null,
+  soundMapKeys = [],
+} = {}) {
+  const bankMap = new Map();     // bankName -> { name, sounds: Map<type, { type, count, files }> }
+  const typeMap = new Map();     // type -> { type, label, banks: [{ bank, count, files }] }
+
+  if (drumMachines && typeof drumMachines === 'object') {
+    for (const [key, val] of Object.entries(drumMachines)) {
+      if (key.startsWith('_')) continue;
+      const idx = key.lastIndexOf('_');
+      if (idx <= 0 || idx === key.length - 1) continue;
+      const bank = key.slice(0, idx);
+      const type = key.slice(idx + 1).toLowerCase();
+      const files = extractFileList(val);
+      const count = Math.max(1, files.length);
+
+      if (!bankMap.has(bank)) {
+        bankMap.set(bank, { name: bank, sounds: {} });
+      }
+      bankMap.get(bank).sounds[type] = { type, count, files };
+
+      if (!typeMap.has(type)) {
+        typeMap.set(type, { type, label: DRUM_TYPE_LABELS[type] || type.toUpperCase(), banks: [] });
+      }
+      typeMap.get(type).banks.push({ bank, count, files });
+    }
+  }
+
+  const drumBanks = [...bankMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const drumTypes = [...typeMap.values()]
+    .map((entry) => ({
+      ...entry,
+      banks: entry.banks.sort((a, b) => a.bank.localeCompare(b.bank)),
+    }))
+    .sort((a, b) => {
+      const ia = DRUM_TYPE_ORDER.indexOf(a.type);
+      const ib = DRUM_TYPE_ORDER.indexOf(b.type);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.type.localeCompare(b.type);
+    });
+
+  const dirtList = [];
+  if (dirtSamples && typeof dirtSamples === 'object') {
+    for (const [name, val] of Object.entries(dirtSamples)) {
+      if (name.startsWith('_')) continue;
+      const files = extractFileList(val);
+      dirtList.push({ name, count: Math.max(1, files.length), files, source: 'dirt' });
+    }
+  }
+  if (vcsl && typeof vcsl === 'object') {
+    for (const [name, val] of Object.entries(vcsl)) {
+      if (name.startsWith('_')) continue;
+      if (dirtList.some((d) => d.name === name)) continue;
+      const files = extractFileList(val);
+      dirtList.push({ name, count: Math.max(1, files.length), files, source: 'vcsl' });
+    }
+  }
+  dirtList.sort((a, b) => a.name.localeCompare(b.name));
+
+  const repoList = [];
+  if (repoSamples && typeof repoSamples === 'object') {
+    for (const [name, val] of Object.entries(repoSamples)) {
+      if (name.startsWith('_')) continue;
+      const files = extractFileList(val);
+      repoList.push({ name, count: Math.max(1, files.length), files, source: 'repo' });
+    }
+  }
+  repoList.sort((a, b) => a.name.localeCompare(b.name));
+
+  const gmSet = new Set(DEFAULT_GM_SOUNDS);
+  for (const k of soundMapKeys || []) {
+    if (typeof k === 'string' && k.startsWith('gm_')) gmSet.add(k);
+  }
+  const gmSounds = [...gmSet].sort();
+
+  return {
+    drumBanks,
+    drumTypes,
+    dirtSamples: dirtList,
+    repoSamples: repoList,
+    synths: BUILTIN_SYNTHS,
+    gmSounds,
+  };
 }
 
 // ---------- Browser Live Engine ----------
@@ -372,6 +549,11 @@ export class StrudelLiveEngine {
 
     // Active eval capture context (used by beforeEval/editPattern hook path too)
     this._captureState = null;
+
+    // Sample & bank catalog cache + soundfont loader promise
+    this._catalog = null;
+    this._catalogPromise = null;
+    this._soundfontsPromise = null;
   }
 
   async boot() {
@@ -389,7 +571,7 @@ export class StrudelLiveEngine {
       }
 
       const prebake = async () => {
-        const ds = 'https://raw.githubusercontent.com/felixroos/dough-samples/main/';
+        const ds = DOUGH_SAMPLES_BASE;
         const strudelNs = window.strudel || {};
         const regSynths = window.registerSynthSounds || strudelNs.registerSynthSounds;
         const regSf = window.registerSoundfonts || strudelNs.registerSoundfonts;
@@ -401,10 +583,11 @@ export class StrudelLiveEngine {
           tasks.push(Promise.resolve(regSynths()).catch(() => {}));
         }
         if (typeof regSf === 'function') {
-          tasks.push(Promise.resolve(regSf()).catch(() => {}));
+          this._soundfontsPromise = Promise.resolve(regSf()).catch(() => {});
+          tasks.push(this._soundfontsPromise);
         } else {
           // Load GM soundfonts in background for gm_* tracks without blocking playback
-          import('https://esm.sh/@strudel/soundfonts@1.4.0')
+          this._soundfontsPromise = import('https://esm.sh/@strudel/soundfonts@1.4.0')
             .then((mod) => mod?.registerSoundfonts?.())
             .catch(() => {});
         }
@@ -1218,5 +1401,198 @@ export class StrudelLiveEngine {
       avgNovelty: activeBarCount > 0 ? totalNovelty / activeBarCount : 0,
       longestFlat,
     };
+  }
+
+  // ---------- Sample Catalog & Instant One-Shot Auditioning ----------
+
+  /**
+   * Fetch and index all available drum machine banks, Dirt-Samples, VCSL, repo samples,
+   * synths, and GM soundfonts. Cached across calls.
+   */
+  async loadSampleCatalog(force = false) {
+    if (this._catalog && !force) return this._catalog;
+    if (this._catalogPromise && !force) return this._catalogPromise;
+
+    const fetchJson = async (url) => {
+      try {
+        const res = await fetch(url);
+        return res.ok ? await res.json() : null;
+      } catch {
+        return null;
+      }
+    };
+
+    this._catalogPromise = (async () => {
+      const [drumMachines, dirtSamples, repoSamples, vcsl] = await Promise.all([
+        fetchJson(`${DOUGH_SAMPLES_BASE}tidal-drum-machines.json`),
+        fetchJson(`${DOUGH_SAMPLES_BASE}Dirt-Samples.json`),
+        fetchJson('./strudel.json'),
+        fetchJson(`${DOUGH_SAMPLES_BASE}vcsl.json`),
+      ]);
+
+      let soundMapKeys = [];
+      try {
+        const sm = window.soundMap || window.strudel?.soundMap;
+        const mapVal = typeof sm?.get === 'function' ? sm.get() : sm;
+        if (mapVal && typeof mapVal === 'object') {
+          soundMapKeys = Object.keys(mapVal);
+        }
+      } catch { /* ignore */ }
+
+      this._catalog = parseSampleCatalogFromManifests({
+        drumMachines,
+        dirtSamples,
+        repoSamples,
+        vcsl,
+        soundMapKeys,
+      });
+      return this._catalog;
+    })();
+
+    return this._catalogPromise;
+  }
+
+  /**
+   * Extract representative FX parameters from a voice (compiled pattern if available,
+   * otherwise static hints) so samples can be auditioned through the voice's FX chain.
+   */
+  getVoiceFxSnapshot(voiceName, parsedVoiceHints = null) {
+    const FX_KEYS = [
+      'speed', 'cutoff', 'lpf', 'resonance', 'lpq', 'hcutoff', 'hpf', 'hresonance', 'hpq',
+      'bandf', 'bpf', 'bandq', 'bpq', 'shape', 'distort', 'crush', 'coarse',
+      'room', 'size', 'delay', 'delaytime', 'delayfeedback',
+      'attack', 'decay', 'sustain', 'release', 'gain', 'postgain', 'pan', 'fm', 'fmh',
+    ];
+    const fx = {};
+
+    const liveVoice = this.voices.find((v) => v.name === voiceName);
+    if (liveVoice) {
+      const pat = liveVoice.unmaskedPattern || liveVoice.pattern;
+      if (pat && typeof pat.queryArc === 'function') {
+        // Search up to 64 bars (quick steps) for a representative onset hap
+        let found = null;
+        for (let b = 0; b < 64 && !found; b++) {
+          try {
+            const haps = pat.queryArc(b, b + 1).filter((h) => h.whole && h.hasOnset());
+            if (haps.length) found = haps[0].value;
+          } catch {
+            break;
+          }
+        }
+        if (found && typeof found === 'object') {
+          for (const k of FX_KEYS) {
+            if (found[k] !== undefined) fx[k] = found[k];
+          }
+        }
+      }
+    }
+
+    // Fallback to static hints if the pattern wasn't compiled yet
+    if (Object.keys(fx).length === 0 && parsedVoiceHints) {
+      if (parsedVoiceHints.speed != null) fx.speed = parsedVoiceHints.speed;
+      if (parsedVoiceHints.lpf != null) fx.cutoff = parsedVoiceHints.lpf;
+      if (parsedVoiceHints.hpf != null) fx.hcutoff = parsedVoiceHints.hpf;
+      if (parsedVoiceHints.room != null) fx.room = parsedVoiceHints.room;
+      if (parsedVoiceHints.size != null) fx.size = parsedVoiceHints.size;
+      if (parsedVoiceHints.delay != null) fx.delay = parsedVoiceHints.delay;
+      if (parsedVoiceHints.shape != null) fx.shape = parsedVoiceHints.shape;
+      if (parsedVoiceHints.crush != null) fx.crush = parsedVoiceHints.crush;
+      if (parsedVoiceHints.gain != null) fx.gain = parsedVoiceHints.gain;
+    }
+
+    // Also layer current live mixer overrides for this voice (excluding sound/bank/n)
+    const ov = this.overrides.get(voiceName);
+    if (ov) {
+      if (ov.lpf != null) { fx.cutoff = ov.lpf; delete fx.lpf; }
+      if (ov.hpf != null) { fx.hcutoff = ov.hpf; delete fx.hpf; }
+      if (ov.room != null) fx.room = ov.room;
+      if (ov.delay != null) fx.delay = ov.delay;
+      if (Math.abs((ov.gainMul ?? 1) - 1) > 0.005) {
+        const base = typeof fx.gain === 'number' ? fx.gain : 0.8;
+        fx.gain = Math.max(0.05, base * ov.gainMul);
+      }
+    }
+
+    return fx;
+  }
+
+  /**
+   * Trigger an immediate one-shot preview of any sample, drum bank sound, synth, or GM instrument
+   * without interrupting or modifying the playing track.
+   */
+  async auditionSound(
+    { s, bank = '', n = null, note = null },
+    { voiceName = null, useVoiceFx = false, parsedVoiceHints = null, duration = null } = {},
+  ) {
+    if (!s) return;
+    await this.boot();
+
+    // If auditioning a GM instrument, ensure soundfonts have finished registering
+    if (String(s).startsWith('gm_') && this._soundfontsPromise) {
+      await this._soundfontsPromise;
+    }
+
+    const strudelNs = window.strudel || {};
+    const getAC = window.getAudioContext || strudelNs.getAudioContext;
+    const ac = this.audioContext || (typeof getAC === 'function' ? getAC() : null);
+    if (ac && ac.state === 'suspended') {
+      await ac.resume().catch(() => {});
+    }
+
+    const isSynthOrGM = /^(sine|triangle|sawtooth|square|supersaw|pulse|pink|white|brown|crackle|piano|gm_)/.test(s);
+    const val = {};
+
+    if (useVoiceFx && voiceName) {
+      Object.assign(val, this.getVoiceFxSnapshot(voiceName, parsedVoiceHints));
+    }
+
+    val.s = s;
+    delete val.sound;
+    if (bank && bank !== '__none__') {
+      val.bank = bank;
+    } else {
+      delete val.bank;
+    }
+    if (n != null && Number.isFinite(Number(n))) {
+      val.n = Number(n);
+    } else {
+      delete val.n;
+    }
+    if (note) {
+      val.note = note;
+    } else if (isSynthOrGM && !/^(pink|white|brown|crackle)$/.test(s)) {
+      val.note = 'd3';
+    }
+
+    if (val.gain === undefined) {
+      val.gain = isSynthOrGM ? 0.55 : 0.85;
+    } else {
+      val.gain = Math.min(1.4, Math.max(0.15, Number(val.gain) || 0.8));
+    }
+
+    const dur = duration ?? (isSynthOrGM ? 0.55 : 1.0);
+    const cps = (this.cpm || 30) / 60;
+    const deadline = 0.02;
+    const targetTime = (ac ? ac.currentTime : 0) + deadline;
+
+    const webaudioOut = window.webaudioOutput || strudelNs.webaudioOutput;
+    const pureFn = window.pure || strudelNs.pure;
+    const superdoughFn = window.superdough || strudelNs.superdough;
+
+    if (typeof webaudioOut === 'function' && typeof pureFn === 'function') {
+      const hap = pureFn(val).queryArc(0, 1)[0];
+      if (hap) {
+        await webaudioOut(hap, deadline, dur, cps, targetTime);
+        return;
+      }
+    }
+
+    if (typeof superdoughFn === 'function') {
+      const sdVal = { ...val };
+      if (sdVal.bank && !String(sdVal.s).includes('_')) {
+        sdVal.s = `${sdVal.bank}_${sdVal.s}`;
+      }
+      await superdoughFn(sdVal, targetTime, dur);
+    }
   }
 }

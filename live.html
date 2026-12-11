@@ -119,6 +119,7 @@
         <div class="inspector-tabs">
           <button id="tabFocused" class="tab-btn active" title="Show only the code for the track currently selected above">Selected Track</button>
           <button id="tabFull" class="tab-btn" title="Show the entire .strudel file (all tracks, definitions, and shared helpers)">Whole Song</button>
+          <button id="toggleBrowserBtn" class="tab-btn browser-tab-btn" title="Open Samples & Banks explorer to audition drum machines, Dirt-Samples, repo samples & synths">🔊 Samples &amp; Banks</button>
           <button id="toggleInspectorBtn" class="btn btn-mini" title="Collapse / expand code editor">▾</button>
           <span class="inspector-hint" id="inspectorHint">Click any track above to edit its code</span>
         </div>
@@ -156,8 +157,11 @@
       </div>
 
       <div class="inspector-body" id="inspectorBody">
-        <div id="focusedEditorWrap" class="focused-editor-wrap"></div>
-        <div id="fullEditorWrap" class="full-editor-wrap hidden"></div>
+        <div class="inspector-editor-area">
+          <div id="focusedEditorWrap" class="focused-editor-wrap"></div>
+          <div id="fullEditorWrap" class="full-editor-wrap hidden"></div>
+        </div>
+        <aside id="sampleBrowser" class="sample-browser hidden" aria-label="Samples and Drum Banks Explorer"></aside>
       </div>
 
       <div class="inspector-footer">

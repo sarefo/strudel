@@ -338,7 +338,12 @@ function extractParamHints(src) {
   hints.lpf = numParam('lpf') ?? numParam('cutoff');
   hints.hpf = numParam('hpf');
   hints.room = numParam('room');
+  hints.size = numParam('size');
   hints.delay = numParam('delay');
+  hints.speed = numParam('speed');
+  hints.shape = numParam('shape');
+  hints.crush = numParam('crush');
+  hints.n = numParam('n');
 
   const soundRe = /\.(?:s|sound)\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
   let sm;
@@ -352,6 +357,9 @@ function extractParamHints(src) {
 
   const bankMatch = clean.match(/\.bank\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/);
   if (bankMatch) hints.bank = bankMatch[1];
+
+  const scaleMatch = clean.match(/\.scale\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/);
+  if (scaleMatch) hints.scale = scaleMatch[1];
 
   return hints;
 }
@@ -914,22 +922,73 @@ export function bakeVoiceOverridesToCode(code, parsed, voiceIndex, ov) {
     changes.push(`delay(${res.formatted})`);
   }
 
-  // 6. Sound override
+  // 6. Sound override (supports both `.s("...")` and bare `s("...")` when simple)
   if (ov.sound) {
-    const sRe = /(\.(?:s|sound)\s*\(\s*["'`])([^"'`]+)(["'`]\s*\))/g;
+    const soundLiteral =
+      ov.n != null && Number.isFinite(Number(ov.n)) && (!ov.bank || ov.bank === '__none__')
+        ? `${ov.sound}:${Number(ov.n)}`
+        : ov.sound;
+    const dotSRe = /(\.(?:s|sound)\s*\(\s*["'`])([^"'`]+)(["'`]\s*\))/g;
     let lastMatch = null;
     let m;
-    while ((m = sRe.exec(targetText)) !== null) lastMatch = m;
+    while ((m = dotSRe.exec(targetText)) !== null) lastMatch = m;
+
+    if (!lastMatch) {
+      // Try bare `s("singleToken")` (e.g. `let crash = s("cr")`)
+      const bareSRe = /(\b(?:s|sound)\s*\(\s*["'`])([a-zA-Z0-9_:-]+)(["'`]\s*\))/g;
+      while ((m = bareSRe.exec(targetText)) !== null) lastMatch = m;
+    }
+
     if (lastMatch) {
       targetText =
         targetText.slice(0, lastMatch.index) +
-        `${lastMatch[1]}${ov.sound}${lastMatch[3]}` +
+        `${lastMatch[1]}${soundLiteral}${lastMatch[3]}` +
         targetText.slice(lastMatch.index + lastMatch[0].length);
-      changes.push(`sound "${lastMatch[2]}" → "${ov.sound}"`);
+      changes.push(`sound "${lastMatch[2]}" → "${soundLiteral}"`);
     } else {
-      if (sameBlock) targetText = appendToVoiceLine(targetText, `.s("${ov.sound}")`);
-      else voiceText = appendToVoiceLine(voiceText, `.s("${ov.sound}")`);
-      changes.push(`s("${ov.sound}")`);
+      if (sameBlock) targetText = appendToVoiceLine(targetText, `.s("${soundLiteral}")`);
+      else voiceText = appendToVoiceLine(voiceText, `.s("${soundLiteral}")`);
+      changes.push(`s("${soundLiteral}")`);
+    }
+  }
+
+  // 6b. Bank override
+  if (ov.bank === '__none__') {
+    const bankLineRe = /\n?[ \t]*\.bank\s*\(\s*["'`][^"'`]+["'`]\s*\)/g;
+    if (bankLineRe.test(targetText)) {
+      targetText = targetText.replace(bankLineRe, '');
+      changes.push('removed .bank()');
+    }
+  } else if (ov.bank) {
+    const bankRe = /(\.bank\s*\(\s*["'`])([^"'`]+)(["'`]\s*\))/g;
+    let lastBank = null;
+    let bm;
+    while ((bm = bankRe.exec(targetText)) !== null) lastBank = bm;
+    if (lastBank) {
+      targetText =
+        targetText.slice(0, lastBank.index) +
+        `${lastBank[1]}${ov.bank}${lastBank[3]}` +
+        targetText.slice(lastBank.index + lastBank[0].length);
+      changes.push(`bank "${lastBank[2]}" → "${ov.bank}"`);
+    } else {
+      targetText = `${targetText}\n  .bank("${ov.bank}")`;
+      changes.push(`bank("${ov.bank}")`);
+    }
+  }
+
+  // 6c. Sample index override `.n(k)` (when not already folded into `s("name:k")`)
+  if (ov.n != null && Number.isFinite(Number(ov.n))) {
+    const nVal = Number(ov.n);
+    const foldedIntoS = Boolean(ov.sound && (!ov.bank || ov.bank === '__none__'));
+    if (!foldedIntoS) {
+      const res = replaceOrAppendNumber(targetText, 'n', nVal, 0);
+      if (res.mode === 'dynamic') {
+        if (sameBlock) targetText = appendToVoiceLine(targetText, `.n(${res.formatted})`);
+        else voiceText = appendToVoiceLine(voiceText, `.n(${res.formatted})`);
+      } else {
+        targetText = res.text;
+      }
+      changes.push(`n(${res.formatted})`);
     }
   }
 

@@ -30,9 +30,45 @@ let repoSampleNames = [
   'googoosh', 'mutante', 'reefer', 'russian', 'sstroopers', 'swing', 'zombi',
 ];
 
+let dynamicBankOptions = null;
+let dynamicDirtOptions = null;
+let dynamicGmOptions = null;
+
 export function setRepoSampleNames(names) {
   if (Array.isArray(names) && names.length) {
     repoSampleNames = [...new Set(names)];
+  }
+}
+
+/**
+ * Feed live discovered drum banks, Dirt-Samples, repo samples, and GM instruments
+ * into CodeMirror autocomplete for `.bank("...")` and `.s("...")`.
+ */
+export function setCatalogCompletions(catalog) {
+  if (!catalog) return;
+  if (Array.isArray(catalog.drumBanks) && catalog.drumBanks.length) {
+    dynamicBankOptions = catalog.drumBanks.map((b) => ({
+      label: b.name,
+      type: 'constant',
+      detail: `${Object.keys(b.sounds || {}).length} drums`,
+    }));
+  }
+  if (Array.isArray(catalog.dirtSamples) && catalog.dirtSamples.length) {
+    dynamicDirtOptions = catalog.dirtSamples.map((d) => ({
+      label: d.name,
+      type: 'constant',
+      detail: `${d.source === 'vcsl' ? 'vcsl' : 'dirt'} ×${d.count}`,
+    }));
+  }
+  if (Array.isArray(catalog.repoSamples) && catalog.repoSamples.length) {
+    setRepoSampleNames(catalog.repoSamples.map((r) => r.name));
+  }
+  if (Array.isArray(catalog.gmSounds) && catalog.gmSounds.length) {
+    dynamicGmOptions = catalog.gmSounds.map((g) => ({
+      label: g,
+      type: 'constant',
+      detail: 'GM soundfont',
+    }));
   }
 }
 
@@ -322,7 +358,7 @@ function makeStrudelCompletionSource(getFileSymbols) {
     if (bankMatch) {
       return {
         from: context.pos - bankMatch[1].length,
-        options: BANK_COMPLETIONS,
+        options: dynamicBankOptions || BANK_COMPLETIONS,
       };
     }
 
@@ -339,9 +375,20 @@ function makeStrudelCompletionSource(getFileSymbols) {
     const soundMatch = before.match(/(?:\.|^|[\s(])(?:s|sound)\s*\(\s*["'`][^"'`]*?(\w*)$/);
     if (soundMatch) {
       const repoOpts = repoSampleNames.map((n) => ({ label: n, type: 'constant', detail: 'repo sample', boost: 3 }));
+      const baseSounds = dynamicGmOptions
+        ? SOUND_COMPLETIONS.filter((o) => o.detail !== 'GM soundfont')
+        : SOUND_COMPLETIONS;
+      const seen = new Set(repoOpts.map((o) => o.label));
+      const merged = [...repoOpts];
+      for (const opt of [...baseSounds, ...(dynamicDirtOptions || []), ...(dynamicGmOptions || [])]) {
+        if (!seen.has(opt.label)) {
+          seen.add(opt.label);
+          merged.push(opt);
+        }
+      }
       return {
         from: context.pos - soundMatch[1].length,
-        options: [...repoOpts, ...SOUND_COMPLETIONS],
+        options: merged,
       };
     }
 

@@ -14,12 +14,17 @@ import {
 import {
   createStrudelEditor,
   setRepoSampleNames,
+  setCatalogCompletions,
   loadStrudelDocs,
   isVimEnabled,
   setVimEnabled,
   setOnVimWrite,
   QUICK_SNIPPETS,
 } from './live-editor.js';
+import {
+  createSampleBrowser,
+  formatStrudelSnippet,
+} from './live-browser.js';
 
 // ---------- State ----------
 const state = {
@@ -81,6 +86,7 @@ const el = {
   inspectorResizer: document.getElementById('inspectorResizer'),
   tabFocused: document.getElementById('tabFocused'),
   tabFull: document.getElementById('tabFull'),
+  toggleBrowserBtn: document.getElementById('toggleBrowserBtn'),
   toggleInspectorBtn: document.getElementById('toggleInspectorBtn'),
   focusedExtras: document.getElementById('focusedExtras'),
   focusedDelay: document.getElementById('focusedDelay'),
@@ -94,17 +100,61 @@ const el = {
   applyCodeBtn: document.getElementById('applyCodeBtn'),
   focusedEditorWrap: document.getElementById('focusedEditorWrap'),
   fullEditorWrap: document.getElementById('fullEditorWrap'),
+  sampleBrowser: document.getElementById('sampleBrowser'),
   toast: document.getElementById('toast'),
 };
 
 // Map voiceName -> { row, led, canvas, ctx, controls... } for fast 60fps updates
 const voiceRowRefs = new Map();
 
-// ---------- Engine ----------
+// ---------- Engine & Sample Browser ----------
 const engine = new StrudelLiveEngine({
   onStatus: (msg, level) => setStatus(msg, level),
   onPlayState: (playing) => updatePlayButton(playing),
 });
+
+const sampleBrowser = createSampleBrowser({
+  container: el.sampleBrowser,
+  engine,
+  getSelectedVoice: () => state.parsed?.voices?.[state.selectedVoiceIdx] || null,
+  onSwapLive: (voice, { sound, bank, n }) => {
+    const ov = engine.getOverride(voice.name, voice.initiallyMuted, voice.initiallySoloed);
+    ov.sound = sound || '';
+    ov.bank = bank || '';
+    ov.n = n ?? null;
+    renderVoiceList();
+    drawAllTimelines();
+    const snip = formatStrudelSnippet({ s: sound, bank: bank === '__none__' ? '' : bank, n });
+    showToast(`Live swap ${voice.name} → ${snip}`);
+  },
+  onClearSwap: (voice) => {
+    const ov = engine.getOverride(voice.name, voice.initiallyMuted, voice.initiallySoloed);
+    ov.sound = '';
+    ov.bank = '';
+    ov.n = null;
+    renderVoiceList();
+    drawAllTimelines();
+    showToast(`Cleared live sound swap on ${voice.name}`);
+  },
+  onBakeSelected: () => bakeVoices([state.selectedVoiceIdx]),
+  onClose: () => {
+    el.toggleBrowserBtn.classList.remove('active');
+    requestAnimationFrame(() => drawAllTimelines());
+  },
+  onToast: (msg) => showToast(msg),
+});
+
+function ensureInspectorExpanded() {
+  if (el.inspector.classList.contains('collapsed')) {
+    el.inspector.classList.remove('collapsed');
+    el.toggleInspectorBtn.textContent = '▾';
+  }
+  // Ensure enough height for comfortable sample browsing
+  const curH = el.inspector.getBoundingClientRect().height;
+  if (curH < 300) {
+    el.inspector.style.height = '340px';
+  }
+}
 
 function getFileSymbols() {
   const syms = new Set();
@@ -459,13 +509,30 @@ function updateEvolutionSummary() {
 }
 
 // ---------- Voice List Rendering ----------
-function buildSoundOptionsHtml(selectedVal, codeHint) {
+function buildSoundOptionsHtml(ov, codeHint, codeBank) {
+  const selectedVal = ov?.sound || '';
+  const hasCustomSwap =
+    Boolean(ov?.bank && ov.bank !== '__none__') ||
+    ov?.n != null ||
+    (selectedVal && !SOUND_PRESETS.some((g) => g.items.some((it) => it.value === selectedVal)));
+
   let html = '';
+  if (hasCustomSwap) {
+    const bankShort = ov.bank && ov.bank !== '__none__' ? `${ov.bank}:` : '';
+    const nPart = ov.n != null && ov.n > 0 ? `:${ov.n}` : '';
+    const customLabel = `★ ${bankShort}${selectedVal || codeHint || 'auto'}${nPart}`;
+    html += `<optgroup label="Live Browser Swap"><option value="__custom__" selected>${customLabel}</option></optgroup>`;
+  }
+
   for (const grp of SOUND_PRESETS) {
     html += `<optgroup label="${grp.group}">`;
     for (const item of grp.items) {
-      const label = item.value === '' && codeHint ? `Auto (${codeHint.slice(0, 10)})` : item.label;
-      const sel = item.value === selectedVal ? ' selected' : '';
+      let label = item.label;
+      if (item.value === '' && codeHint) {
+        const b = codeBank ? `${codeBank.replace(/^Roland/, '')}:` : '';
+        label = `Auto (${(b + codeHint).slice(0, 13)})`;
+      }
+      const sel = !hasCustomSwap && item.value === selectedVal ? ' selected' : '';
       html += `<option value="${item.value}"${sel}>${label}</option>`;
     }
     html += `</optgroup>`;
@@ -699,17 +766,35 @@ function renderVoiceList() {
       },
     });
 
-    // Sound quick-swap selector
+    // Sound quick-swap selector + Samples & Banks browse trigger
+    const hasSoundSwap = Boolean(ov.sound || (ov.bank && ov.bank !== '__none__') || ov.n != null);
     const soundSel = document.createElement('select');
-    soundSel.className = `sound-select${ov.sound ? ' modified' : ''}`;
+    soundSel.className = `sound-select${hasSoundSwap ? ' modified' : ''}`;
     soundSel.title = 'Audition another synth/sample live on this voice';
-    soundSel.innerHTML = buildSoundOptionsHtml(ov.sound, v.hints?.sound);
+    soundSel.innerHTML = buildSoundOptionsHtml(ov, v.hints?.sound, v.hints?.bank);
     soundSel.addEventListener('change', () => {
+      if (soundSel.value === '__custom__') return;
       ov.sound = soundSel.value;
+      ov.bank = '';
+      ov.n = null;
       soundSel.classList.toggle('modified', Boolean(ov.sound));
+      sampleBrowser.refreshVoiceContext();
     });
 
-    strip.append(led, dragHandle, toggles, gainCell, lpfCell, hpfCell, roomCell, soundSel);
+    const browseBtn = document.createElement('button');
+    browseBtn.className = `vbtn browse${hasSoundSwap ? ' active' : ''}`;
+    browseBtn.textContent = '🔊';
+    browseBtn.title = `Browse & audition drum banks / samples for ${v.name}`;
+    browseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectVoice(idx);
+      ensureInspectorExpanded();
+      el.toggleBrowserBtn.classList.add('active');
+      sampleBrowser.openForVoice(v);
+      requestAnimationFrame(() => drawAllTimelines());
+    });
+
+    strip.append(led, dragHandle, toggles, gainCell, lpfCell, hpfCell, roomCell, soundSel, browseBtn);
 
     // Right arrangement timeline canvas
     const tlWrap = document.createElement('div');
@@ -785,6 +870,7 @@ function selectVoice(idx) {
     if (ref) ref.row.classList.toggle('selected', i === idx);
   });
   renderFocusedEditor();
+  sampleBrowser.refreshVoiceContext();
 }
 
 function buildMaskPainterWidget(voice, voiceBlockIdx) {
@@ -1602,6 +1688,21 @@ function bindEvents() {
     setFullEditorCode(state.code);
   });
 
+  el.toggleBrowserBtn.addEventListener('click', () => {
+    const nextOpen = !sampleBrowser.isOpen();
+    if (nextOpen) {
+      ensureInspectorExpanded();
+      const v = state.parsed?.voices?.[state.selectedVoiceIdx];
+      el.toggleBrowserBtn.classList.add('active');
+      if (v) sampleBrowser.openForVoice(v);
+      else sampleBrowser.setOpen(true);
+    } else {
+      el.toggleBrowserBtn.classList.remove('active');
+      sampleBrowser.setOpen(false);
+    }
+    requestAnimationFrame(() => drawAllTimelines());
+  });
+
   el.toggleInspectorBtn.addEventListener('click', () => {
     const collapsed = el.inspector.classList.toggle('collapsed');
     el.toggleInspectorBtn.textContent = collapsed ? '▴' : '▾';
@@ -1747,7 +1848,8 @@ function bindEvents() {
       tag === 'INPUT' ||
       tag === 'SELECT' ||
       active?.isContentEditable ||
-      Boolean(active?.closest?.('.cm-editor'));
+      Boolean(active?.closest?.('.cm-editor')) ||
+      Boolean(active?.closest?.('.sample-browser'));
     if (e.code === 'Space' && !isEditing) {
       e.preventDefault();
       el.playBtn.click();
@@ -1762,5 +1864,6 @@ updateSeedUI();
 bindEvents();
 loadStrudelDocs();
 loadRepoSamplesForAutocomplete();
+engine.loadSampleCatalog().then((cat) => setCatalogCompletions(cat)).catch(() => {});
 loadTrackList();
 requestAnimationFrame(animFrame);
