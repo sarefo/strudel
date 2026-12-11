@@ -25,12 +25,30 @@ import {
   createSampleBrowser,
   formatStrudelSnippet,
 } from './live-browser.js';
+import {
+  hashString,
+  saveDraft,
+  loadDraft,
+  clearDraft,
+  hasDraft,
+  formatRelativeTime,
+  getGitHubConfig,
+  saveGitHubConfig,
+  clearGitHubToken,
+  hasGitHubToken,
+  verifyGitHubToken,
+  fetchRemoteFileFromGitHub,
+  pushFileToGitHub,
+} from './live-sync.js';
 
 // ---------- State ----------
 const state = {
   files: [],
   currentFile: null,      // { title, path, ... }
   code: '',
+  serverCode: '',         // last fetched / pushed repo version of current file
+  serverHash: '',
+  draftStale: false,
   codeHistory: [],        // undo stack
   parsed: null,
   selectedVoiceIdx: 0,
@@ -62,11 +80,44 @@ const el = {
   masterFilterVal: document.getElementById('masterFilterVal'),
   masterGain: document.getElementById('masterGain'),
   masterGainVal: document.getElementById('masterGainVal'),
+  draftBadge: document.getElementById('draftBadge'),
+  revertBtn: document.getElementById('revertBtn'),
   bakeAllBtn: document.getElementById('bakeAllBtn'),
   resetAllBtn: document.getElementById('resetAllBtn'),
+  pushGithubBtn: document.getElementById('pushGithubBtn'),
   saveBtn: document.getElementById('saveBtn'),
   copyBtn: document.getElementById('copyBtn'),
   openStrudelBtn: document.getElementById('openStrudelBtn'),
+
+  ghModalBackdrop: document.getElementById('ghModalBackdrop'),
+  ghModalTitle: document.getElementById('ghModalTitle'),
+  ghConnPill: document.getElementById('ghConnPill'),
+  ghModalClose: document.getElementById('ghModalClose'),
+  ghPushView: document.getElementById('ghPushView'),
+  ghTargetPath: document.getElementById('ghTargetPath'),
+  ghTargetRepo: document.getElementById('ghTargetRepo'),
+  ghUnbakedBanner: document.getElementById('ghUnbakedBanner'),
+  ghBakeFirstBtn: document.getElementById('ghBakeFirstBtn'),
+  ghConflictBanner: document.getElementById('ghConflictBanner'),
+  ghConflictText: document.getElementById('ghConflictText'),
+  ghReloadRemoteBtn: document.getElementById('ghReloadRemoteBtn'),
+  ghForcePushBtn: document.getElementById('ghForcePushBtn'),
+  ghCommitMsg: document.getElementById('ghCommitMsg'),
+  ghPushStatus: document.getElementById('ghPushStatus'),
+  ghSwitchSetupBtn: document.getElementById('ghSwitchSetupBtn'),
+  ghCancelPushBtn: document.getElementById('ghCancelPushBtn'),
+  ghConfirmPushBtn: document.getElementById('ghConfirmPushBtn'),
+  ghSetupView: document.getElementById('ghSetupView'),
+  ghTokenInput: document.getElementById('ghTokenInput'),
+  ghOwnerInput: document.getElementById('ghOwnerInput'),
+  ghRepoInput: document.getElementById('ghRepoInput'),
+  ghBranchInput: document.getElementById('ghBranchInput'),
+  ghRememberCheck: document.getElementById('ghRememberCheck'),
+  ghSetupStatus: document.getElementById('ghSetupStatus'),
+  ghForgetTokenBtn: document.getElementById('ghForgetTokenBtn'),
+  ghWebEditFallbackBtn: document.getElementById('ghWebEditFallbackBtn'),
+  ghBackToPushBtn: document.getElementById('ghBackToPushBtn'),
+  ghVerifySaveBtn: document.getElementById('ghVerifySaveBtn'),
 
   voiceCount: document.getElementById('voiceCount'),
   horizonSelect: document.getElementById('horizonSelect'),
@@ -220,6 +271,7 @@ function setFullEditorCode(code) {
         pushUndo(state.code);
         state.code = next;
         state.dirtyEval = true;
+        scheduleDraftSave();
         setStatus('Modified — press Ctrl+Enter to hot-swap', 'busy');
       },
       onApply: () => evaluateCurrentCode({ autostart: false, preserveOverrides: true }),
@@ -329,7 +381,9 @@ async function loadTrackList() {
       for (const f of items) {
         const opt = document.createElement('option');
         opt.value = f.path;
-        opt.textContent = f.version ? `${f.title} (${f.version})` : f.title;
+        const baseLabel = f.version ? `${f.title} (${f.version})` : f.title;
+        opt.dataset.baseLabel = baseLabel;
+        opt.textContent = hasDraft(f.path) ? `● ${baseLabel}` : baseLabel;
         optgroup.appendChild(opt);
       }
       el.trackSelect.appendChild(optgroup);
@@ -371,9 +425,38 @@ async function loadTrack(fileObj) {
 
   try {
     setStatus(`Loading ${fileObj.path}…`, 'busy');
-    const res = await fetch(`files/${fileObj.path}`, { cache: 'no-store' });
-    state.code = await res.text();
+    let fetchedCode = null;
+    const isLocalHost = ['localhost', '127.0.0.1', ''].includes(window.location.hostname);
+    if (!isLocalHost && hasGitHubToken()) {
+      // On github.io with a connected token, fetch straight from GitHub API to avoid ~45s Pages deploy lag
+      try {
+        const cfg = getGitHubConfig();
+        const remote = await fetchRemoteFileFromGitHub({
+          ...cfg,
+          path: `files/${fileObj.path}`,
+        });
+        if (remote.ok && remote.exists && typeof remote.content === 'string') {
+          fetchedCode = remote.content;
+        }
+      } catch { /* fall back to static fetch below */ }
+    }
+    if (fetchedCode === null) {
+      const res = await fetch(`files/${fileObj.path}`, { cache: 'no-store' });
+      fetchedCode = await res.text();
+    }
+
+    state.serverCode = fetchedCode;
+    state.serverHash = hashString(fetchedCode);
+    const draft = loadDraft(fileObj.path, fetchedCode);
+    if (draft) {
+      state.code = draft.code;
+      state.draftStale = draft.stale;
+    } else {
+      state.code = fetchedCode;
+      state.draftStale = false;
+    }
     state.parsed = parseStrudelFile(state.code);
+    syncDraftAndGitHubUI();
 
     // Sync tempo & horizon defaults
     const bpm = Math.round(state.parsed.tempo.bpm || 120);
@@ -402,6 +485,13 @@ async function loadTrack(fileObj) {
     drawAllTimelines();
 
     setStatus(`Loaded ${state.parsed.voices.length} track(s) — press ▶ Play`, '');
+    if (draft) {
+      showToast(
+        draft.stale
+          ? `Restored local draft (${formatRelativeTime(draft.savedAt)}) — repo file changed since draft`
+          : `Restored local draft (${formatRelativeTime(draft.savedAt)})`,
+      );
+    }
 
     // If engine is already booted, pre-compile & analyze right away!
     if (engine.booted) {
@@ -1181,6 +1271,7 @@ function syncCodeFromFocusedEditors() {
     // Refresh block offsets after splice without losing cursor
     state.focusedBlocks = getFocusedVoiceBlocks(state.code, state.parsed, state.selectedVoiceIdx);
     state.dirtyEval = true;
+    scheduleDraftSave();
     setStatus('Modified — press Ctrl+Enter to hot-swap', 'busy');
   }
 }
@@ -1437,8 +1528,229 @@ function bakeVoices(indices) {
   pushUndo(state.code);
   state.code = nextCode;
   setFullEditorCode(state.code);
+  scheduleDraftSave(true);
   evaluateCurrentCode({ autostart: false, preserveOverrides: true });
   showToast(`Baked: ${allChanges.slice(0, 3).join(' • ')}${allChanges.length > 3 ? '…' : ''}`);
+}
+
+// ---------- Local Drafts & Direct GitHub Push (Options 1 + 3) ----------
+
+let draftSaveTimer = null;
+
+function isCodeDirtyFromRepo() {
+  return Boolean(state.currentFile && state.serverCode !== '' && state.code !== state.serverCode);
+}
+
+function hasUnbakedLiveTweaks() {
+  const voices = state.parsed?.voices || [];
+  for (const v of voices) {
+    const ov = engine.overrides.get(v.name);
+    if (!ov) continue;
+    if (Math.abs((ov.gainMul ?? 1) - 1) > 0.01) return true;
+    if (ov.lpf != null || ov.hpf != null || ov.room != null || ov.delay != null) return true;
+    if (ov.sound || (ov.bank && ov.bank !== '') || ov.n != null) return true;
+    if (ov.transpose && ov.transpose !== 0) return true;
+    if (!v.isSinglePattern && !v.isArrangeVoice && Boolean(ov.muted) !== Boolean(v.initiallyMuted)) return true;
+  }
+  return false;
+}
+
+function refreshTrackSelectDraftMarkers() {
+  for (const opt of el.trackSelect.querySelectorAll('option')) {
+    const base = opt.dataset.baseLabel;
+    if (!base) continue;
+    const isCurDirty = state.currentFile?.path === opt.value && isCodeDirtyFromRepo();
+    opt.textContent = (isCurDirty || hasDraft(opt.value)) ? `● ${base}` : base;
+  }
+}
+
+function syncDraftAndGitHubUI() {
+  const dirty = isCodeDirtyFromRepo();
+  const connected = hasGitHubToken();
+
+  el.draftBadge.classList.toggle('hidden', !dirty);
+  el.draftBadge.classList.toggle('stale', dirty && state.draftStale);
+  el.draftBadge.textContent = state.draftStale ? '● Draft (repo updated)' : '● Draft';
+  el.revertBtn.classList.toggle('hidden', !dirty);
+
+  el.pushGithubBtn.classList.toggle('connected', connected);
+  el.pushGithubBtn.classList.toggle('has-draft', connected && dirty);
+  el.pushGithubBtn.textContent = connected ? (dirty ? '↑ Push ●' : '↑ Push') : '↑ GitHub';
+  el.pushGithubBtn.title = connected
+    ? 'Commit & push changes directly to GitHub (Ctrl+S)'
+    : 'Connect your Fine-Grained GitHub token to push edits directly from this browser';
+
+  refreshTrackSelectDraftMarkers();
+}
+
+function scheduleDraftSave(immediate = false) {
+  const commit = () => {
+    if (state.currentFile) {
+      saveDraft(state.currentFile.path, state.code, state.serverCode);
+    }
+    if (state.code === state.serverCode) {
+      state.draftStale = false;
+    }
+    syncDraftAndGitHubUI();
+  };
+  clearTimeout(draftSaveTimer);
+  if (immediate) {
+    commit();
+  } else {
+    syncDraftAndGitHubUI();
+    draftSaveTimer = setTimeout(commit, 250);
+  }
+}
+
+function revertDraftToServer() {
+  if (!state.currentFile || !isCodeDirtyFromRepo()) return;
+  if (!window.confirm(`Discard local draft for ${state.currentFile.filename || state.currentFile.path} and revert to the saved version?`)) {
+    return;
+  }
+  pushUndo(state.code);
+  clearDraft(state.currentFile.path);
+  state.code = state.serverCode;
+  state.draftStale = false;
+  setFullEditorCode(state.code);
+  syncDraftAndGitHubUI();
+  evaluateCurrentCode({ autostart: false, preserveOverrides: true });
+  showToast('Reverted to saved version (Undo available)');
+}
+
+let pendingConflictRemote = null;
+
+function setModalStatus(node, msg, level = '') {
+  if (!msg) {
+    node.classList.add('hidden');
+    node.textContent = '';
+    return;
+  }
+  node.className = `gh-status-msg ${level}`.trim();
+  node.innerHTML = msg;
+  node.classList.remove('hidden');
+}
+
+function showGitHubModalView(mode) {
+  const cfg = getGitHubConfig();
+  const connected = Boolean(cfg.token);
+
+  el.ghConnPill.textContent = connected
+    ? `Connected (${cfg.storageMode === 'session' ? 'this tab' : 'browser'})`
+    : 'Not connected';
+  el.ghConnPill.className = `status-pill ${connected ? 'ok' : ''}`.trim();
+
+  if (mode === 'push' && connected) {
+    el.ghModalTitle.textContent = 'Push to GitHub';
+    el.ghPushView.classList.remove('hidden');
+    el.ghSetupView.classList.add('hidden');
+
+    const filePath = state.currentFile ? `files/${state.currentFile.path}` : 'files/pattern.strudel';
+    const fname = state.currentFile?.filename || state.currentFile?.path || 'pattern.strudel';
+    el.ghTargetPath.textContent = filePath;
+    el.ghTargetRepo.textContent = `${cfg.owner}/${cfg.repo}@${cfg.branch}`;
+    el.ghCommitMsg.value = `Update ${fname} from Live Studio`;
+    el.ghUnbakedBanner.classList.toggle('hidden', !hasUnbakedLiveTweaks());
+    el.ghConflictBanner.classList.add('hidden');
+    pendingConflictRemote = null;
+    setModalStatus(el.ghPushStatus, '');
+
+    requestAnimationFrame(() => {
+      el.ghCommitMsg.focus();
+      el.ghCommitMsg.select();
+    });
+  } else {
+    el.ghModalTitle.textContent = 'GitHub Sync Setup';
+    el.ghSetupView.classList.remove('hidden');
+    el.ghPushView.classList.add('hidden');
+
+    el.ghTokenInput.value = '';
+    el.ghTokenInput.placeholder = connected ? '•••••••• (already connected — paste new token to replace)' : 'github_pat_…';
+    el.ghOwnerInput.value = cfg.owner;
+    el.ghRepoInput.value = cfg.repo;
+    el.ghBranchInput.value = cfg.branch;
+    el.ghRememberCheck.checked = cfg.storageMode !== 'session';
+    el.ghForgetTokenBtn.classList.toggle('hidden', !connected);
+    el.ghBackToPushBtn.classList.toggle('hidden', !connected);
+    setModalStatus(el.ghSetupStatus, '');
+
+    requestAnimationFrame(() => el.ghTokenInput.focus());
+  }
+}
+
+function openGitHubModal(forceSetup = false) {
+  el.ghModalBackdrop.classList.remove('hidden');
+  showGitHubModalView(!forceSetup && hasGitHubToken() ? 'push' : 'setup');
+}
+
+function closeGitHubModal() {
+  el.ghModalBackdrop.classList.add('hidden');
+  pendingConflictRemote = null;
+}
+
+async function executeGitHubPush({ force = false } = {}) {
+  if (!state.currentFile) return;
+  const cfg = getGitHubConfig();
+  if (!cfg.token) {
+    showGitHubModalView('setup');
+    return;
+  }
+
+  const filePath = `files/${state.currentFile.path}`;
+  const msg = el.ghCommitMsg.value.trim() || `Update ${state.currentFile.filename || state.currentFile.path}`;
+
+  el.ghConfirmPushBtn.disabled = true;
+  el.ghForcePushBtn.disabled = true;
+  el.ghConflictBanner.classList.add('hidden');
+  setModalStatus(el.ghPushStatus, `Committing ${filePath} to ${cfg.owner}/${cfg.repo}@${cfg.branch}…`);
+
+  try {
+    const res = await pushFileToGitHub({
+      ...cfg,
+      path: filePath,
+      content: state.code,
+      message: msg,
+      expectedRemoteHash: state.serverHash || null,
+      force,
+    });
+
+    if (res.ok) {
+      state.serverCode = state.code;
+      state.serverHash = hashString(state.code);
+      state.draftStale = false;
+      clearDraft(state.currentFile.path);
+      syncDraftAndGitHubUI();
+
+      if (res.unchanged) {
+        setModalStatus(el.ghPushStatus, 'Already identical to GitHub — no commit needed.', 'ok');
+        showToast('Already up to date on GitHub');
+      } else {
+        const linkHtml = res.commitUrl
+          ? ` (<a href="${res.commitUrl}" target="_blank" rel="noopener">${res.shortSha} ↗</a>)`
+          : res.shortSha ? ` (${res.shortSha})` : '';
+        setModalStatus(el.ghPushStatus, `✓ Pushed to ${cfg.branch}${linkHtml} — GitHub Pages updates in ~30–60s.`, 'ok');
+        showToast(`Pushed ${state.currentFile.filename || state.currentFile.path} (${res.shortSha || 'ok'})`);
+        setTimeout(() => {
+          if (!el.ghModalBackdrop.classList.contains('hidden')) closeGitHubModal();
+        }, 1200);
+      }
+      return;
+    }
+
+    if (res.conflict) {
+      pendingConflictRemote = res.remoteContent ?? null;
+      el.ghConflictText.textContent = res.error || 'This file was modified on GitHub since you loaded it.';
+      el.ghConflictBanner.classList.remove('hidden');
+      setModalStatus(el.ghPushStatus, '');
+      return;
+    }
+
+    setModalStatus(el.ghPushStatus, res.error || 'Push failed.', 'error');
+  } catch (err) {
+    setModalStatus(el.ghPushStatus, `Network error: ${err.message || err}`, 'error');
+  } finally {
+    el.ghConfirmPushBtn.disabled = false;
+    el.ghForcePushBtn.disabled = false;
+  }
 }
 
 async function saveCodeToFile() {
@@ -1578,6 +1890,100 @@ function bindEvents() {
     renderVoiceList();
     renderFocusedEditor();
     showToast('Reset all live overrides');
+  });
+
+  el.revertBtn.addEventListener('click', revertDraftToServer);
+
+  el.pushGithubBtn.addEventListener('click', () => openGitHubModal(false));
+  el.ghModalClose.addEventListener('click', closeGitHubModal);
+  el.ghCancelPushBtn.addEventListener('click', closeGitHubModal);
+  el.ghModalBackdrop.addEventListener('click', (e) => {
+    if (e.target === el.ghModalBackdrop) closeGitHubModal();
+  });
+
+  el.ghSwitchSetupBtn.addEventListener('click', () => showGitHubModalView('setup'));
+  el.ghBackToPushBtn.addEventListener('click', () => showGitHubModalView('push'));
+
+  el.ghBakeFirstBtn.addEventListener('click', () => {
+    const count = state.parsed?.voices?.length || 0;
+    bakeVoices([...Array(count).keys()]);
+    el.ghUnbakedBanner.classList.toggle('hidden', !hasUnbakedLiveTweaks());
+  });
+
+  el.ghConfirmPushBtn.addEventListener('click', () => executeGitHubPush({ force: false }));
+  el.ghForcePushBtn.addEventListener('click', () => executeGitHubPush({ force: true }));
+  el.ghCommitMsg.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      executeGitHubPush({ force: false });
+    }
+  });
+
+  el.ghReloadRemoteBtn.addEventListener('click', () => {
+    if (typeof pendingConflictRemote === 'string' && state.currentFile) {
+      pushUndo(state.code);
+      state.serverCode = pendingConflictRemote;
+      state.serverHash = hashString(pendingConflictRemote);
+      state.code = pendingConflictRemote;
+      state.draftStale = false;
+      clearDraft(state.currentFile.path);
+      setFullEditorCode(state.code);
+      syncDraftAndGitHubUI();
+      evaluateCurrentCode({ autostart: false, preserveOverrides: true });
+      closeGitHubModal();
+      showToast('Loaded latest version from GitHub (previous draft in Undo)');
+    }
+  });
+
+  el.ghVerifySaveBtn.addEventListener('click', async () => {
+    const existing = getGitHubConfig();
+    const token = el.ghTokenInput.value.trim() || existing.token;
+    const owner = el.ghOwnerInput.value.trim() || 'sarefo';
+    const repo = el.ghRepoInput.value.trim() || 'strudel';
+    const branch = el.ghBranchInput.value.trim() || 'main';
+    const remember = el.ghRememberCheck.checked;
+
+    if (!token) {
+      setModalStatus(el.ghSetupStatus, 'Please paste your Fine-Grained Personal Access Token.', 'error');
+      return;
+    }
+
+    el.ghVerifySaveBtn.disabled = true;
+    setModalStatus(el.ghSetupStatus, `Verifying write access to ${owner}/${repo}…`);
+    try {
+      const check = await verifyGitHubToken({ token, owner, repo });
+      if (!check.ok) {
+        setModalStatus(el.ghSetupStatus, check.error, 'error');
+        return;
+      }
+      saveGitHubConfig({ token, owner, repo, branch, remember });
+      syncDraftAndGitHubUI();
+      showToast(`Connected to ${owner}/${repo} as @${check.login}`);
+      showGitHubModalView('push');
+    } catch (err) {
+      setModalStatus(el.ghSetupStatus, `Verification failed: ${err.message || err}`, 'error');
+    } finally {
+      el.ghVerifySaveBtn.disabled = false;
+    }
+  });
+
+  el.ghForgetTokenBtn.addEventListener('click', () => {
+    clearGitHubToken();
+    syncDraftAndGitHubUI();
+    showGitHubModalView('setup');
+    showToast('GitHub token forgotten from this browser');
+  });
+
+  el.ghWebEditFallbackBtn.addEventListener('click', async () => {
+    const cfg = getGitHubConfig();
+    const path = state.currentFile ? `files/${state.currentFile.path}` : '';
+    try {
+      await navigator.clipboard.writeText(state.code);
+      showToast('Copied code — paste into GitHub editor and commit');
+    } catch { /* ignore */ }
+    if (path) {
+      window.open(`https://github.com/${cfg.owner}/${cfg.repo}/edit/${cfg.branch}/${path}`, '_blank', 'noopener');
+    }
   });
 
   el.saveBtn.addEventListener('click', saveCodeToFile);
@@ -1832,12 +2238,24 @@ function bindEvents() {
     state.code = state.codeHistory.pop();
     updateUndoBtn();
     setFullEditorCode(state.code);
+    scheduleDraftSave(true);
     evaluateCurrentCode({ autostart: false, preserveOverrides: true });
     showToast('Undid last code change');
   });
 
   // Global keyboard shortcuts
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !el.ghModalBackdrop.classList.contains('hidden')) {
+      e.preventDefault();
+      closeGitHubModal();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (hasGitHubToken()) openGitHubModal(false);
+      else saveCodeToFile();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
       evaluateCurrentCode({ autostart: false, preserveOverrides: true });
@@ -1863,6 +2281,7 @@ function bindEvents() {
 
 // ---------- Boot ----------
 updateSeedUI();
+syncDraftAndGitHubUI();
 bindEvents();
 loadStrudelDocs();
 loadRepoSamplesForAutocomplete();

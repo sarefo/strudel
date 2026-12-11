@@ -194,6 +194,54 @@ html, body {
   color: var(--amber);
 }
 
+.btn-github {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
+.btn-github.connected {
+  background: rgba(52, 211, 153, 0.1);
+  border-color: rgba(52, 211, 153, 0.42);
+  color: var(--emerald);
+}
+
+.btn-github.connected.has-draft {
+  background: var(--emerald-soft);
+  border-color: var(--emerald);
+  color: #6ee7b7;
+  box-shadow: 0 0 10px rgba(52, 211, 153, 0.22);
+}
+
+.btn-danger {
+  background: var(--rose-soft);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: var(--rose);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(251, 113, 133, 0.28);
+  border-color: var(--rose);
+}
+
+.draft-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.draft-badge.stale {
+  color: var(--rose);
+  background: var(--rose-soft);
+  border-color: rgba(251, 113, 133, 0.5);
+}
+
 /* Readouts & fields */
 .bar-readout {
   display: flex;
@@ -1706,6 +1754,239 @@ html, body {
   background: var(--emerald-soft);
   border-color: var(--emerald);
   color: var(--emerald);
+}
+
+/* ========== GITHUB SYNC MODAL ========== */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(5, 8, 14, 0.72);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 200;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 500px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--panel-alt);
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-title {
+  font-weight: 700;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.modal-header .status-pill {
+  margin-left: auto;
+}
+
+.modal-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.gh-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #090c11;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.gh-target-row code {
+  color: #fcd34d;
+}
+
+.gh-target-repo {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.gh-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+.gh-banner.warn {
+  background: var(--amber-soft);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
+}
+
+.gh-banner.error {
+  background: var(--rose-soft);
+  border: 1px solid rgba(251, 113, 133, 0.5);
+  color: #fecdd3;
+}
+
+.gh-banner-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.gh-help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.gh-help strong {
+  color: var(--text);
+}
+
+.gh-steps {
+  margin: 0;
+  padding: 8px 10px 8px 26px;
+  background: #090c11;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.gh-steps a {
+  color: var(--cyan);
+  text-decoration: none;
+}
+
+.gh-steps a:hover {
+  text-decoration: underline;
+}
+
+.gh-steps code {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.modal-field input {
+  background: #090c11;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 9px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.modal-field input:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+
+.gh-repo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.7fr;
+  gap: 8px;
+}
+
+.gh-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.gh-checkbox input {
+  margin-top: 2px;
+  accent-color: var(--cyan);
+}
+
+.gh-checkbox code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text);
+}
+
+.gh-status-msg {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: #090c11;
+  color: var(--text-muted);
+}
+
+.gh-status-msg.ok {
+  color: var(--emerald);
+  border-color: rgba(52, 211, 153, 0.45);
+  background: var(--emerald-soft);
+}
+
+.gh-status-msg.error {
+  color: var(--rose);
+  border-color: rgba(251, 113, 133, 0.5);
+  background: var(--rose-soft);
+}
+
+.gh-status-msg a {
+  color: var(--cyan);
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.modal-footer-left, .modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 /* Toast notification */

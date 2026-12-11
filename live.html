@@ -59,9 +59,12 @@
       </div>
 
       <div class="topbar-group action-group">
+        <span id="draftBadge" class="draft-badge hidden" title="Unsaved local draft stored in this browser">● Draft</span>
+        <button id="revertBtn" class="btn btn-subtle btn-sm hidden" title="Discard local draft and revert to saved version">Revert</button>
         <button id="bakeAllBtn" class="btn btn-accent" title="Bake all active voice tweaks into the .strudel code">Bake All</button>
         <button id="resetAllBtn" class="btn btn-subtle" title="Reset all live overrides back to code defaults">Reset</button>
-        <button id="saveBtn" class="btn btn-subtle" title="Save or download .strudel file">Save</button>
+        <button id="pushGithubBtn" class="btn btn-github" title="Commit & push changes directly to GitHub (Ctrl+S when connected)">↑ GitHub</button>
+        <button id="saveBtn" class="btn btn-subtle" title="Save or download .strudel file locally">Save</button>
         <button id="copyBtn" class="btn btn-subtle" title="Copy current code to clipboard">Copy</button>
         <button id="openStrudelBtn" class="btn btn-subtle" title="Open current code in strudel.cc">strudel.cc ↗</button>
       </div>
@@ -171,6 +174,104 @@
         <span><strong>Drag track name</strong> to reorder • <strong>Drag ruler</strong> to loop</span>
       </div>
     </section>
+  </div>
+
+  <!-- ========== GITHUB PUSH & SYNC MODAL ========== -->
+  <div id="ghModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ghModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span id="ghModalTitle" class="modal-title">GitHub Sync</span>
+        <span id="ghConnPill" class="status-pill">Not connected</span>
+        <button id="ghModalClose" class="sb-close-btn" title="Close (Esc)">✕</button>
+      </div>
+
+      <!-- Push View (when connected) -->
+      <div id="ghPushView" class="modal-body hidden">
+        <div class="gh-target-row">
+          <code id="ghTargetPath">files/track.strudel</code>
+          <span id="ghTargetRepo" class="gh-target-repo">sarefo/strudel@main</span>
+        </div>
+
+        <div id="ghUnbakedBanner" class="gh-banner warn hidden">
+          <span>You have unbaked live mixer tweaks (VOL/LPF/HPF/REV/Sound).</span>
+          <button id="ghBakeFirstBtn" class="btn btn-accent btn-sm">Bake All First</button>
+        </div>
+
+        <div id="ghConflictBanner" class="gh-banner error hidden">
+          <span id="ghConflictText">This file changed on GitHub since you loaded it.</span>
+          <div class="gh-banner-actions">
+            <button id="ghReloadRemoteBtn" class="btn btn-subtle btn-sm">Load Remote</button>
+            <button id="ghForcePushBtn" class="btn btn-danger btn-sm">Overwrite Remote</button>
+          </div>
+        </div>
+
+        <label class="modal-field">
+          <span>Commit message</span>
+          <input id="ghCommitMsg" type="text" placeholder="Update track from Live Studio" />
+        </label>
+
+        <div id="ghPushStatus" class="gh-status-msg hidden"></div>
+
+        <div class="modal-footer">
+          <button id="ghSwitchSetupBtn" class="btn btn-subtle btn-sm">⚙ Token Settings</button>
+          <div class="modal-footer-right">
+            <button id="ghCancelPushBtn" class="btn btn-subtle">Cancel</button>
+            <button id="ghConfirmPushBtn" class="btn btn-play">↑ Push Commit</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Setup / Token View -->
+      <div id="ghSetupView" class="modal-body">
+        <p class="gh-help">
+          Push edits directly from <strong>sarefo.github.io</strong> using a Fine-Grained Personal Access Token stored
+          <strong>only in your browser</strong>. Visitors without a token cannot write anything.
+        </p>
+        <ol class="gh-steps">
+          <li>Open <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">GitHub Fine-Grained Tokens ↗</a></li>
+          <li><strong>Repository access</strong> → <em>Only select repositories</em> → <code>sarefo/strudel</code></li>
+          <li><strong>Repository permissions</strong> → <strong>Contents: Read and write</strong> → Generate &amp; paste below</li>
+        </ol>
+
+        <label class="modal-field">
+          <span>Fine-Grained PAT (stored locally in this browser only)</span>
+          <input id="ghTokenInput" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" />
+        </label>
+
+        <div class="gh-repo-grid">
+          <label class="modal-field">
+            <span>Owner</span>
+            <input id="ghOwnerInput" type="text" value="sarefo" />
+          </label>
+          <label class="modal-field">
+            <span>Repo</span>
+            <input id="ghRepoInput" type="text" value="strudel" />
+          </label>
+          <label class="modal-field">
+            <span>Branch</span>
+            <input id="ghBranchInput" type="text" value="main" />
+          </label>
+        </div>
+
+        <label class="gh-checkbox">
+          <input id="ghRememberCheck" type="checkbox" checked />
+          <span>Remember token in this browser (<code>localStorage</code>) — uncheck for this tab only (<code>sessionStorage</code>)</span>
+        </label>
+
+        <div id="ghSetupStatus" class="gh-status-msg hidden"></div>
+
+        <div class="modal-footer">
+          <div class="modal-footer-left">
+            <button id="ghForgetTokenBtn" class="btn btn-danger btn-sm hidden">Forget Token</button>
+            <button id="ghWebEditFallbackBtn" class="btn btn-subtle btn-sm" title="Copy code and open GitHub's web editor without any token">Edit on GitHub ↗</button>
+          </div>
+          <div class="modal-footer-right">
+            <button id="ghBackToPushBtn" class="btn btn-subtle hidden">Back</button>
+            <button id="ghVerifySaveBtn" class="btn btn-accent">Verify &amp; Connect</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
